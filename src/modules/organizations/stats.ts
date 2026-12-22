@@ -1,4 +1,5 @@
 import { count, eq } from "drizzle-orm";
+import { getDb } from "@/platform/db/client";
 import { raffleNumbers, raffles, sellers } from "@/platform/db/schema";
 import type { Database } from "@/platform/db/types";
 
@@ -10,8 +11,8 @@ export interface OrganizationStats {
 
 /** Conteos reales de la organización. El llamador debe haber validado la pertenencia. */
 export async function getOrganizationStats(
-  db: Database,
   organizationId: string,
+  db: Database = getDb(),
 ): Promise<OrganizationStats> {
   const one = async (q: Promise<{ n: number }[]>) => (await q)[0]?.n ?? 0;
   const [r, n, s] = await Promise.all([

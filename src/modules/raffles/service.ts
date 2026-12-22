@@ -1,12 +1,13 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { assertCan, getActiveRole, requireOrgPermission, type OrgAction, type OrgRole } from "@/modules/organizations";
 import { recordAuditEvent } from "@/platform/audit";
-import { prizes, raffleNumbers, raffles } from "@/platform/db/schema";
+import { orders, prizes, raffleNumbers, raffles, sellers } from "@/platform/db/schema";
 import type { Database } from "@/platform/db/types";
+import { getStorage } from "@/modules/storage/provider";
 import { keyWidths } from "./booklets";
 import { listBookletSummaries, listPublicNumbers, type BookletSummary } from "@/modules/reservations/service";
 import { slugify, type RaffleInput } from "./validation";
-import { getAppTimeZone, utcToZonedDateInput } from "./campaign";
+import { campaignScheduleForDate, getAppTimeZone, utcToZonedDateInput } from "./campaign";
 
 export type RaffleErrorCode = "not_found" | "state" | "invalid";
 
@@ -173,11 +174,13 @@ export interface RaffleDetail {
   role: OrgRole;
   prizes: PrizeRow[];
   numbers: { total: number; available: number; reserved: number; simulatedSold: number; sold: number; sample: string[] };
+  /** Pedidos/reservas que alguna vez existieron (incluye demostración): si hay, no se puede eliminar. */
+  orderCount: number;
 }
 
 export async function getRaffleDetail(db: Database, userId: string, raffleId: string): Promise<RaffleDetail> {
   const { raffle, role } = await authorize(db, userId, raffleId, "raffle:read");
-  const [prizeRows, counts, sample] = await Promise.all([
+  const [prizeRows, counts, sample, orderCountRows] = await Promise.all([
     db
       .select()
       .from(prizes)
@@ -197,6 +200,7 @@ export async function getRaffleDetail(db: Database, userId: string, raffleId: st
       .where(and(eq(raffleNumbers.raffleId, raffle.id), eq(raffleNumbers.organizationId, raffle.organizationId)))
       .orderBy(asc(raffleNumbers.number))
       .limit(12),
+    db.select({ n: sql<number>`count(*)::int` }).from(orders).where(eq(orders.raffleId, raffle.id)),
   ]);
   const by = (s: string) => counts.find((c) => c.status === s)?.n ?? 0;
   return {
@@ -211,6 +215,7 @@ export async function getRaffleDetail(db: Database, userId: string, raffleId: st
       sold: by("sold"),
       sample: sample.map((s) => s.number),
     },
+    orderCount: orderCountRows[0]?.n ?? 0,
   };
 }
 
@@ -290,8 +295,15 @@ export async function updateRaffle(db: Database, userId: string, raffleId: strin
     const oldScheduleDate = utcToZonedDateInput(r.drawAt ?? r.endsAt, tz);
     const requestedScheduleDate = utcToZonedDateInput(input.drawAt ?? input.drawDate, tz);
     const scheduleChanged = oldScheduleDate !== requestedScheduleDate;
-    if (scheduleChanged && (!input.salesClosesAt || input.salesClosesAt.getTime() <= Date.now())) {
-      throw new RaffleError("invalid", "El cierre de ventas de la nueva fecha debe estar en el futuro.");
+    if (scheduleChanged) {
+      const schedule = campaignScheduleForDate(requestedScheduleDate, tz);
+      if (!schedule || !input.salesClosesAt || !input.drawAt ||
+        input.salesClosesAt.getTime() !== schedule.salesClosesAt.getTime() || input.drawAt.getTime() !== schedule.drawAt.getTime()) {
+        throw new RaffleError("invalid", "La fecha seleccionada debe usar cierre a las 22:00 y sorteo a las 22:30 (hora de Santiago).");
+      }
+      if (schedule.salesClosesAt.getTime() <= Date.now()) {
+        throw new RaffleError("invalid", "El cierre de ventas de la nueva fecha debe estar en el futuro.");
+      }
     }
     await tx
       .update(raffles)
@@ -318,6 +330,91 @@ export async function updateRaffle(db: Database, userId: string, raffleId: strin
       entityType: "raffle",
       entityId: r.id,
       action: "raffle.updated",
+      metadata: {},
+    });
+  });
+}
+
+/**
+ * Elimina una rifa y todo lo que depende de ella (premios, números, talonarios): la base de
+ * datos lo hace en cascada (`ON DELETE CASCADE`). Se permite en cualquier estado —borrador,
+ * publicada, cancelada— siempre que **nunca haya tenido pedidos ni reservas** (ni siquiera de
+ * demostración): esa es la señal real de que no hay nada que proteger. Si los tiene, hay que
+ * usar «Cancelar» en su lugar, que conserva todo para que el organizador gestione reembolsos.
+ * Si tiene vendedores/responsables asignados, se pide revocarlos antes: esa relación es
+ * `ON DELETE RESTRICT` a propósito, para no perder en silencio el historial de un responsable.
+ */
+export async function deleteRaffle(db: Database, userId: string, raffleId: string): Promise<{ title: string }> {
+  const { raffle } = await authorize(db, userId, raffleId, "raffle:delete");
+  const danglingImages: string[] = [];
+  const title = await db.transaction(async (tx) => {
+    const r = await lockDraft(asDb(tx), raffle.id, raffle.organizationId);
+    const [{ n: orderCount }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(orders)
+      .where(eq(orders.raffleId, r.id));
+    if (orderCount > 0) {
+      throw new RaffleError(
+        "state",
+        `No se puede eliminar: tiene ${orderCount} ${orderCount === 1 ? "pedido o reserva registrada" : "pedidos o reservas registradas"} (incluye demostración). ` +
+          "Usa «Cancelar» para conservarlos y gestionar reembolsos.",
+      );
+    }
+    const [{ n: sellerCount }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(sellers)
+      .where(eq(sellers.raffleId, r.id));
+    if (sellerCount > 0) {
+      throw new RaffleError(
+        "state",
+        `No se puede eliminar: tiene ${sellerCount} ${sellerCount === 1 ? "vendedor o responsable asignado" : "vendedores o responsables asignados"}. Revócalo${sellerCount === 1 ? "" : "s"} primero.`,
+      );
+    }
+    const prizeRows = await tx.select({ imageKey: prizes.imageKey }).from(prizes).where(eq(prizes.raffleId, r.id));
+    for (const key of [r.imageKey, ...prizeRows.map((p) => p.imageKey)]) if (key) danglingImages.push(key);
+    await tx.delete(raffles).where(and(eq(raffles.id, r.id), eq(raffles.organizationId, r.organizationId)));
+    // El evento de auditoría sobrevive al borrado: `audit_events` no tiene claves foráneas.
+    await recordAuditEvent(asDb(tx), {
+      organizationId: r.organizationId,
+      actorId: userId,
+      entityType: "raffle",
+      entityId: r.id,
+      action: "raffle.deleted",
+      metadata: { title: r.title, previousStatus: r.status },
+    });
+    return r.title;
+  });
+  // Las imágenes viven en el almacenamiento, no en la base de datos: se limpian después de
+  // confirmar el borrado. Un fallo aquí no revierte la transacción (ya se completó).
+  const storage = getStorage();
+  await Promise.all(danglingImages.map((key) => storage.delete(key).catch(() => undefined)));
+  return { title };
+}
+
+/**
+ * Cancela una rifa publicada: deja de aceptar reservas (la ficha pública solo muestra rifas
+ * `published`) pero **no borra nada**. Pedidos, participaciones y números quedan intactos para
+ * que el organizador revise la nómina de participantes y gestione los reembolsos correspondientes.
+ * Pensada para cuando pasa la fecha del sorteo sin completar la venta: en ese caso no se puede
+ * eliminar (tiene pedidos), pero tampoco tiene sentido dejarla "publicada" indefinidamente.
+ */
+export async function cancelRaffle(db: Database, userId: string, raffleId: string): Promise<void> {
+  const { raffle } = await authorize(db, userId, raffleId, "raffle:cancel");
+  await db.transaction(async (tx) => {
+    const r = await lockDraft(asDb(tx), raffle.id, raffle.organizationId);
+    if (r.status !== "published") {
+      throw new RaffleError("state", "Solo se puede cancelar una rifa publicada.");
+    }
+    await tx
+      .update(raffles)
+      .set({ status: "cancelled" })
+      .where(and(eq(raffles.id, r.id), eq(raffles.organizationId, r.organizationId)));
+    await recordAuditEvent(asDb(tx), {
+      organizationId: r.organizationId,
+      actorId: userId,
+      entityType: "raffle",
+      entityId: r.id,
+      action: "raffle.cancelled",
       metadata: {},
     });
   });
@@ -546,10 +643,9 @@ export function checkPublishable(
   if (r.priceCents <= 0) missing.push("El precio debe ser mayor que cero.");
   if (prizeCount < 1) missing.push("Agrega al menos un premio.");
   if (numberTotal !== r.numberCount) missing.push("Genera los números de la rifa.");
-  if (r.numberingMode === "booklets") {
-    if (!r.salesClosesAt || !r.drawAt) missing.push("Define la fecha de cierre de ventas y la fecha de sorteo.");
-    else if (r.salesClosesAt.getTime() <= now.getTime()) missing.push("El cierre de ventas debe estar en el futuro.");
-  }
+  if (!r.salesClosesAt || !r.drawAt) missing.push("Define la fecha del sorteo para calcular el cierre de ventas y la hora del sorteo.");
+  else if (r.salesClosesAt.getTime() <= now.getTime()) missing.push("El cierre de ventas debe estar en el futuro.");
+  else if (r.drawAt.getTime() <= r.salesClosesAt.getTime()) missing.push("El sorteo debe ser posterior al cierre de ventas.");
   return { ok: missing.length === 0, missing };
 }
 

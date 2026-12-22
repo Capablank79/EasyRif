@@ -4,7 +4,7 @@ import { deadlineLabel, formatDateTimeUtc } from "@/modules/receipts/labels";
 import { buildReceiptPdf, pdfSafe, verificationUrl } from "@/modules/receipts/pdf";
 import type { ReceiptData } from "@/modules/receipts/service";
 import { deriveVerificationCode, hashVerificationCode, publicReference, VERIFICATION_CODE_RE } from "@/modules/receipts/verification";
-import { deriveAccessToken } from "@/modules/reservations/service";
+import { generateAccessToken } from "@/modules/reservations/service";
 import { decodeQr, pageTexts } from "./helpers/pdf";
 
 const SECRET = "secreto-de-prueba-0123456789";
@@ -34,7 +34,7 @@ describe("codigo de verificacion", () => {
     expect(a).toBe(deriveVerificationCode(ORDER, SECRET));
     expect(a).toMatch(VERIFICATION_CODE_RE);
     expect(a).not.toContain(ORDER.slice(0, 8));
-    expect(a).not.toBe(deriveAccessToken("clave-de-reserva-1234567890", SECRET));
+    expect(a).not.toBe(generateAccessToken());
     expect(deriveVerificationCode(ORDER, "otro-secreto-000000")).not.toBe(a);
     expect(deriveVerificationCode("otro-pedido", SECRET)).not.toBe(a);
   });

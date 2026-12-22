@@ -56,11 +56,26 @@ describe("numeración única", () => {
         `UPDATE raffle_numbers SET status='reserved', reserved_until = now() + interval '10 minutes', reservation_id = $2 WHERE id=$1`,
         [F.numA1, id(9001)],
       ),
+    ).rejects.toThrow(/raffle_numbers_reservation_fk/);
+    const ord = await q(
+      `INSERT INTO orders (raffle_id, organization_id, status) VALUES ($1,$2,'pending') RETURNING id`,
+      [F.raffleAPub, F.orgA],
+    );
+    const orderId = (ord.rows[0] as { id: string }).id;
+    await expect(
+      q(
+        `UPDATE raffle_numbers SET status='reserved', reserved_until = now() + interval '10 minutes', reservation_id = $2 WHERE id=$1`,
+        [F.numA1, orderId],
+      ),
     ).resolves.toBeDefined();
+    await expect(
+      q(`DELETE FROM orders WHERE id=$1`, [orderId]),
+    ).rejects.toThrow(/raffle_numbers_reservation_fk/);
     await q(
       `UPDATE raffle_numbers SET status='available', reserved_until=NULL, reservation_id=NULL WHERE id=$1`,
       [F.numA1],
     );
+    await q(`DELETE FROM orders WHERE id=$1`, [orderId]);
   });
 });
 
@@ -347,5 +362,82 @@ describe("propietarios, canje y auditoría", () => {
     await expect(
       q(`INSERT INTO buyer_contacts (organization_id, name) VALUES ($1,'TEST')`, [F.orgA]),
     ).rejects.toThrow(/has_contact/);
+  });
+
+  it("order_items protege holds_number, order_id y raffle_number_id ante updates directos", async () => {
+    const oDraft = await q(
+      `INSERT INTO orders (raffle_id, organization_id, status, is_demo) VALUES ($1,$2,'draft',false) RETURNING id`,
+      [F.raffleAPub, F.orgA],
+    );
+    const draftId = (oDraft.rows[0] as { id: string }).id;
+    const oOther = await q(
+      `INSERT INTO orders (raffle_id, organization_id, status, is_demo) VALUES ($1,$2,'draft',false) RETURNING id`,
+      [F.raffleAPub, F.orgA],
+    );
+    const otherOrderId = (oOther.rows[0] as { id: string }).id;
+    const item = await q(
+      `INSERT INTO order_items (order_id, raffle_id, organization_id, raffle_number_id, price_cents)
+       VALUES ($1,$2,$3,$4,1000) RETURNING id`,
+      [draftId, F.raffleAPub, F.orgA, F.numA1],
+    );
+    const itemId = (item.rows[0] as { id: string }).id;
+
+    await expect(
+      q(`UPDATE order_items SET holds_number = true WHERE id=$1`, [itemId]),
+    ).rejects.toThrow(/holds_number debe coincidir/);
+    await expect(
+      q(`UPDATE order_items SET order_id = $2 WHERE id=$1`, [itemId, otherOrderId]),
+    ).rejects.toThrow(/inmutables/);
+    await expect(
+      q(`UPDATE order_items SET raffle_number_id = $2 WHERE id=$1`, [itemId, F.numA2]),
+    ).rejects.toThrow(/inmutables/);
+
+    await q(`UPDATE orders SET status = 'pending' WHERE id=$1`, [draftId]);
+    await expect(
+      q(`UPDATE order_items SET holds_number = false WHERE id=$1`, [itemId]),
+    ).rejects.toThrow(/holds_number debe coincidir/);
+
+    await q(`UPDATE orders SET status = 'cancelled' WHERE id=$1`, [draftId]);
+  });
+
+  it("valida claves foráneas de auditoría de usuario en booklet_assignments y simulation_runs", async () => {
+    const rb = await q(
+      `INSERT INTO raffles (organization_id, slug, title, number_count, numbering_mode, booklet_count, numbers_per_booklet, first_folio)
+       VALUES ($1, 'test-booklets-fk', 'TEST Booklets', 10, 'booklets', 2, 5, 1) RETURNING id`,
+      [F.orgA],
+    );
+    const raffleBookletsId = (rb.rows[0] as { id: string }).id;
+    const s = await q(
+      `INSERT INTO sellers (organization_id, raffle_id, display_name, token_hash) VALUES ($1,$2,'Vendedor Booklets',$3) RETURNING id`,
+      [F.orgA, raffleBookletsId, "b".repeat(64)],
+    );
+    const sellerBookletsId = (s.rows[0] as { id: string }).id;
+    const b = await q(
+      `INSERT INTO booklets (raffle_id, organization_id, folio) VALUES ($1,$2,1) RETURNING id`,
+      [raffleBookletsId, F.orgA],
+    );
+    const bookletId = (b.rows[0] as { id: string }).id;
+    await expect(
+      q(
+        `INSERT INTO booklet_assignments (raffle_id, organization_id, booklet_id, seller_id, assigned_by)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [raffleBookletsId, F.orgA, bookletId, sellerBookletsId, id(9999)],
+      ),
+    ).rejects.toThrow(/booklet_assignments_assigned_by_fk/);
+    await expect(
+      q(
+        `INSERT INTO booklet_assignments (raffle_id, organization_id, booklet_id, seller_id, ended_by)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [raffleBookletsId, F.orgA, bookletId, sellerBookletsId, id(9999)],
+      ),
+    ).rejects.toThrow(/booklet_assignments_ended_by_fk/);
+
+    await expect(
+      q(
+        `INSERT INTO simulation_runs (raffle_id, organization_id, created_by, source, rules_version, idempotency_key, total_eligible, prize_count, snapshot, snapshot_hash, result_hash)
+         VALUES ($1,$2,$3,'raffle_config','v1',$4,10,1,'{}'::jsonb,$5,$5)`,
+        [F.raffleAPub, F.orgA, id(9999), id(9998), F.hashA],
+      ),
+    ).rejects.toThrow(/simulation_runs_created_by_fk/);
   });
 });

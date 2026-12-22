@@ -5,6 +5,7 @@ import { ButtonLink } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Container } from "@/components/ui/container";
 import { PanelNav } from "@/components/layout/panel-nav";
+import { RaffleSubnav } from "../raffle-subnav";
 import { AssignmentGrid } from "@/modules/campaigns/assignment-grid";
 import { CopyLink } from "@/modules/campaigns/copy-link";
 import { SellerExcelImport } from "@/modules/campaigns/seller-excel-import";
@@ -75,7 +76,8 @@ export default async function ResponsablesPage({ params }: { params: Promise<{ i
       </section>
       <Container className="space-y-6 py-6">
         <PanelNav active="rifas" orgId={raffle.organizationId} />
-        <ButtonLink href={`/panel/rifas/${raffle.id}`} variant="ghost" className="w-full sm:w-auto">
+        <RaffleSubnav raffleId={raffle.id} orgId={raffle.organizationId} active="responsables" isBooklets />
+        <ButtonLink href={`/panel/rifas/${raffle.id}?org=${raffle.organizationId}`} variant="ghost" className="w-full sm:w-auto">
           ← Volver a la rifa
         </ButtonLink>
 

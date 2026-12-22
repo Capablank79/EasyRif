@@ -29,6 +29,12 @@ export const auditEvents = pgTable(
   (t) => [
     index("audit_events_org_created_idx").on(t.organizationId, t.createdAt),
     index("audit_events_entity_idx").on(t.entityType, t.entityId),
+    index("audit_events_org_entity_action_idx").on(
+      t.organizationId,
+      t.entityType,
+      t.entityId,
+      t.action,
+    ),
     check("audit_events_metadata_object", sql`jsonb_typeof(${t.metadata}) = 'object'`),
     check("audit_events_action_len", sql`char_length(${t.action}) between 1 and 100`),
   ],

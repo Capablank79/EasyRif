@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useFormStatus } from "react-dom";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Container } from "@/components/ui/container";
 import { cn } from "@/lib/cn";
@@ -12,21 +13,41 @@ import { PRIVATE_LINKS, PUBLIC_LINKS } from "./nav-links";
 const linkClass =
   "inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-navy-900 hover:bg-sky-100";
 
+function LogoutButton() {
+  const { pending } = useFormStatus();
+  return (
+    <Button type="submit" variant="ghost" disabled={pending} className="w-full md:w-auto">
+      {pending ? "Saliendo..." : "Cerrar sesión"}
+    </Button>
+  );
+}
+
 export function SiteHeaderNav({ authenticated }: { authenticated: boolean }) {
   const pathname = usePathname();
   const [openAt, setOpenAt] = useState<string | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   // El menú se considera abierto solo en la ruta donde se abrió; al navegar se cierra.
   const open = openAt === pathname;
   const setOpen = (fn: (v: boolean) => boolean) => setOpenAt(fn(open) ? pathname : null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenAt(null);
+        menuButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open]);
 
   const links = authenticated ? PRIVATE_LINKS : PUBLIC_LINKS;
   const current = (href: string) => (pathname === href ? "page" : undefined);
 
   const actions = authenticated ? (
     <form action={logoutAction}>
-      <Button type="submit" variant="ghost" className="w-full md:w-auto">
-        Cerrar sesión
-      </Button>
+      <LogoutButton />
     </form>
   ) : (
     <>
@@ -61,6 +82,7 @@ export function SiteHeaderNav({ authenticated }: { authenticated: boolean }) {
         </nav>
 
         <button
+          ref={menuButtonRef}
           type="button"
           className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-line md:hidden"
           aria-expanded={open}

@@ -1,29 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { campaignScheduleForDate, getAppTimeZone, utcToZonedDateInput } from "@/modules/raffles/campaign";
+import { createMigratorSql, describePg, ensurePgProcessEnv } from "./harness";
 
 /*
  * Módulo de rifas contra PostgreSQL real (easyrif_dev) con el rol de aplicación.
  * Usuarios y organizaciones de prueba (.invalid) se crean y eliminan con el rol migrador.
  */
-let local: Record<string, string | undefined> = {};
-try {
-  local = parseEnv(
-    readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8").replace(/^\uFEFF/, ""),
-  );
-} catch {
-  /* sin .env.local */
-}
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const enabled = Boolean(APP && MIGRATOR);
-
-describe.skipIf(!enabled)("Rifas (PostgreSQL real)", () => {
+describePg("Rifas (PostgreSQL real)", () => {
   const tag = randomUUID().slice(0, 8);
+  const defaultDate = utcToZonedDateInput(new Date(Date.now() + 30 * 86_400_000), getAppTimeZone());
+  const defaultSchedule = campaignScheduleForDate(defaultDate, getAppTimeZone())!;
   let mig: postgres.Sql;
   let svc: typeof import("@/modules/raffles/service");
   let db: ReturnType<typeof import("@/platform/db/client").getDb>;
@@ -36,7 +24,9 @@ describe.skipIf(!enabled)("Rifas (PostgreSQL real)", () => {
     priceMinor: 1000,
     currency: "CLP" as const,
     numberCount: 100,
-    drawDate: null,
+    drawDate: defaultSchedule.drawAt,
+    salesClosesAt: defaultSchedule.salesClosesAt,
+    drawAt: defaultSchedule.drawAt,
     ...over,
   });
 
@@ -49,8 +39,8 @@ describe.skipIf(!enabled)("Rifas (PostgreSQL real)", () => {
   }
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = APP;
-    mig = postgres(MIGRATOR!, { max: 2, onnotice: () => {} });
+    ensurePgProcessEnv();
+    mig = createMigratorSql(2);
     db = (await import("@/platform/db/client")).getDb();
     svc = await import("@/modules/raffles/service");
     for (const n of ["ownerA", "adminA", "editorA", "viewerA", "ownerB"]) await mkUser(n);
@@ -232,6 +222,89 @@ describe.skipIf(!enabled)("Rifas (PostgreSQL real)", () => {
     await expect(mig`UPDATE raffles SET slug='otro-slug' WHERE id=${r.id}`).rejects.toThrow(/inmutable/);
     await expect(mig`UPDATE raffles SET status='draft' WHERE id=${r.id}`).rejects.toThrow(/borrador/);
     await mig`UPDATE raffles SET title='Nuevo título' WHERE id=${r.id}`;
+  });
+
+  it("eliminar: según pedidos, no según estado; editor/viewer no pueden; otra organización no la ve; vendedores la bloquean; en cascada borra premios y números", async () => {
+    const r = await svc.createRaffle(db, ids.ownerA, orgA, input({ title: `Borrar ${tag}` }));
+    await svc.addPrize(db, ids.ownerA, r.id, prize);
+    await svc.generateNumbers(db, ids.ownerA, r.id);
+
+    // Permisos: solo administrador o propietario (raffle:delete).
+    await expect(svc.deleteRaffle(db, ids.viewerA, r.id)).rejects.toThrow();
+    await expect(svc.deleteRaffle(db, ids.editorA, r.id)).rejects.toThrow();
+    // IDOR: otra organización no distingue entre "no autorizado" e "inexistente".
+    await expect(svc.deleteRaffle(db, ids.ownerB, r.id)).rejects.toMatchObject({ code: "not_found" });
+
+    // Con un responsable asignado (FK ON DELETE RESTRICT), se bloquea con un mensaje
+    // claro para el usuario en vez de un error crudo de base de datos.
+    await mig`INSERT INTO sellers (organization_id, raffle_id, display_name, token_hash)
+      VALUES (${orgA}, ${r.id}, 'Responsable de prueba', ${"a".repeat(64)})`;
+    await expect(svc.deleteRaffle(db, ids.adminA, r.id)).rejects.toMatchObject({ code: "state" });
+    await mig`DELETE FROM sellers WHERE raffle_id = ${r.id}`;
+
+    // Publicada pero SIN pedidos: sí se puede eliminar (ya no depende del estado).
+    await svc.publishRaffle(db, ids.ownerA, r.id);
+    const deleted = await svc.deleteRaffle(db, ids.ownerA, r.id);
+    expect(deleted.title).toBe(`Borrar ${tag}`);
+
+    // Un borrador sin responsables sí se elimina: en cascada, con auditoría.
+    const r2 = await svc.createRaffle(db, ids.ownerA, orgA, input({ title: `Borrar2 ${tag}` }));
+    await svc.addPrize(db, ids.ownerA, r2.id, prize);
+    await svc.generateNumbers(db, ids.ownerA, r2.id);
+    const result = await svc.deleteRaffle(db, ids.adminA, r2.id);
+    expect(result.title).toBe(`Borrar2 ${tag}`);
+    await expect(svc.getRaffleDetail(db, ids.ownerA, r2.id)).rejects.toMatchObject({ code: "not_found" });
+    const [{ n: prizeN }] = await mig`SELECT count(*)::int n FROM prizes WHERE raffle_id = ${r2.id}`;
+    expect(prizeN).toBe(0);
+    const [{ n: numN }] = await mig`SELECT count(*)::int n FROM raffle_numbers WHERE raffle_id = ${r2.id}`;
+    expect(numN).toBe(0);
+    const [{ n: auditN }] = await mig`SELECT count(*)::int n FROM audit_events WHERE entity_id = ${r2.id} AND action = 'raffle.deleted'`;
+    expect(auditN).toBe(1);
+  });
+
+  it("cancelar: solo rifas publicadas; editor/viewer no pueden; conserva pedidos y bloquea el borrado", async () => {
+    const r = await svc.createRaffle(db, ids.ownerA, orgA, input({ title: `Cancelar ${tag}`, numberCount: 5 }));
+    await svc.addPrize(db, ids.ownerA, r.id, prize);
+    await svc.generateNumbers(db, ids.ownerA, r.id);
+
+    // No se puede cancelar un borrador.
+    await expect(svc.cancelRaffle(db, ids.ownerA, r.id)).rejects.toMatchObject({ code: "state" });
+
+    await svc.publishRaffle(db, ids.ownerA, r.id);
+
+    // Permisos: solo administrador o propietario (raffle:cancel); otra organización no la ve.
+    await expect(svc.cancelRaffle(db, ids.viewerA, r.id)).rejects.toThrow();
+    await expect(svc.cancelRaffle(db, ids.editorA, r.id)).rejects.toThrow();
+    await expect(svc.cancelRaffle(db, ids.ownerB, r.id)).rejects.toMatchObject({ code: "not_found" });
+
+    // Simula un pedido real (ni siquiera hace falta order_items para probar el bloqueo de borrado).
+    const [order] = await mig`INSERT INTO orders (raffle_id, organization_id) VALUES (${r.id}, ${orgA}) RETURNING id`;
+
+    // Con pedidos, no se puede eliminar: hay que cancelar.
+    await expect(svc.deleteRaffle(db, ids.ownerA, r.id)).rejects.toMatchObject({ code: "state" });
+
+    await svc.cancelRaffle(db, ids.adminA, r.id);
+    const d = await svc.getRaffleDetail(db, ids.ownerA, r.id);
+    expect(d.raffle.status).toBe("cancelled");
+    expect(d.orderCount).toBe(1);
+
+    // Cancelar no borra nada: el pedido sigue ahí.
+    const [{ n: orderStillThere }] = await mig`SELECT count(*)::int n FROM orders WHERE id = ${order.id}`;
+    expect(orderStillThere).toBe(1);
+    // Ya cancelada, tampoco se puede volver a cancelar.
+    await expect(svc.cancelRaffle(db, ids.ownerA, r.id)).rejects.toMatchObject({ code: "state" });
+    // Sigue sin poder eliminarse: el pedido se conserva para el reembolso.
+    await expect(svc.deleteRaffle(db, ids.ownerA, r.id)).rejects.toMatchObject({ code: "state" });
+
+    const [{ n: auditN2 }] = await mig`SELECT count(*)::int n FROM audit_events WHERE entity_id = ${r.id} AND action = 'raffle.cancelled'`;
+    expect(auditN2).toBe(1);
+
+    // Cancelada: ya no aparece en la ficha pública.
+    expect(await svc.getPublicRaffle(db, r.slug)).toBeNull();
+
+    // Limpieza manual: el pedido es `ON DELETE RESTRICT` hacia la rifa, así que debe
+    // borrarse antes de que `afterAll` elimine las rifas de la organización.
+    await mig`DELETE FROM orders WHERE id = ${order.id}`;
   });
 
   it("listado: contadores 0 / parciales / completos, sin contaminación entre rifas ni organizaciones", async () => {

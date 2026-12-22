@@ -1,28 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { createAppSql, createMigratorSql, describePg } from "./harness";
 
 /*
  * Pruebas contra un PostgreSQL REAL (easyrif_dev). Se omiten si no hay credenciales
- * en .env.local; en ese caso NO cuentan como verificación. Los datos de prueba llevan
- * un prefijo único y se eliminan al terminar.
+ * en .env.local (salvo REQUIRE_PG_TESTS=1); en ese caso NO cuentan como verificación.
+ * Los datos de prueba llevan un prefijo único y se eliminan al terminar.
  */
-let local: Record<string, string | undefined> = {};
-try {
-  local = parseEnv(
-    readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8"),
-  );
-} catch {
-  /* sin .env.local */
-}
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const enabled = Boolean(MIGRATOR && APP);
-
-describe.skipIf(!enabled)("PostgreSQL real", () => {
+describePg("PostgreSQL real", () => {
   let mig: postgres.Sql;
   let app: postgres.Sql;
   const tag = randomUUID().slice(0, 8);
@@ -33,8 +19,8 @@ describe.skipIf(!enabled)("PostgreSQL real", () => {
   const numbers = [randomUUID(), randomUUID()];
 
   beforeAll(async () => {
-    mig = postgres(MIGRATOR!, { max: 2, onnotice: () => {} });
-    app = postgres(APP!, { max: 12, onnotice: () => {} });
+    mig = createMigratorSql(2);
+    app = createAppSql(12);
     await app`INSERT INTO users (id, email) VALUES (${user}, ${`pg-${tag}@example.invalid`})`;
     await app`INSERT INTO organizations (id, name) VALUES (${org}, ${"TEST A " + tag}), (${org2}, ${"TEST B " + tag})`;
     await app`INSERT INTO organization_members (organization_id, user_id, role) VALUES (${org}, ${user}, 'owner')`;

@@ -76,7 +76,7 @@ export interface RaffleInput {
   bookletCount?: number | null;
   numbersPerBooklet?: number | null;
   firstFolio?: number | null;
-  /** Solo talonarios: cierre de ventas y sorteo posterior (instantes UTC). */
+  /** Cierre de ventas y sorteo de ambas modalidades (instantes UTC). */
   salesClosesAt?: Date | null;
   drawAt?: Date | null;
 }
@@ -230,6 +230,7 @@ export const STATUS_LABEL = {
   published: "Publicada",
   closed: "Cerrada",
   drawn: "Sorteada",
+  cancelled: "Cancelada",
 } as const;
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

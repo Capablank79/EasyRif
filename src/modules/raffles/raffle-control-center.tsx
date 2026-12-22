@@ -5,11 +5,12 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { ButtonLink } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { CopyLink } from "@/modules/campaigns/copy-link";
+import { CopyLink } from "@/components/copy-link";
+import { getAppTimeZone } from "@/lib/env";
 import { nextDraftAction } from "./guidance";
 import { STATUS_LABEL } from "./validation";
 import { formatMoney } from "./validation";
-import { formatZoned, getAppTimeZone } from "./campaign";
+import { formatZoned } from "./campaign";
 import type { RaffleListItem } from "./service";
 
 type StatusFilter = "all" | RaffleListItem["status"];
@@ -90,21 +91,21 @@ export function RaffleControlCenter({
         </div>
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
           <div className="rounded-xl border border-line bg-white p-3"><dt className="text-xs text-muted">Rifas activas</dt><dd className="mt-1 text-xl font-bold text-navy-900">{active.length}</dd></div>
-          <div className="rounded-xl border border-line bg-white p-3"><dt className="text-xs text-muted">Números vendidos</dt><dd className="mt-1 text-xl font-bold text-navy-900">{summary.soldSimulated + summary.soldReal}</dd><span className="text-[11px] text-muted">{summary.soldSimulated} DEMO · {summary.soldReal} reales</span></div>
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><dt className="text-xs text-amber-900">Reservas activas</dt><dd className="mt-1 text-xl font-bold text-amber-950">{summary.reservations}</dd><span className="text-[11px] text-amber-900">No cuentan como ventas</span></div>
-          <div className="rounded-xl border border-violet-200 bg-violet-50 p-3"><dt className="text-xs text-violet-900">Recaudación simulada · DEMO</dt><dd className="mt-1 text-base font-bold text-violet-950">{amountByCurrency(summary.revenueSimulated)}</dd><span className="text-[11px] text-violet-900">No es ingreso real</span></div>
-          <div className="rounded-xl border border-line bg-white p-3"><dt className="text-xs text-muted">Ingresos reales</dt><dd className="mt-1 text-base font-bold text-navy-900">{amountByCurrency(summary.revenueReal)}</dd><span className="text-[11px] text-muted">Pagos confirmados</span></div>
-          <div className="rounded-xl border border-sky-200 bg-sky-50 p-3"><dt className="text-xs text-navy-800">Talonarios pendientes</dt><dd className="mt-1 text-xl font-bold text-navy-900">{summary.unassigned}</dd><span className="text-[11px] text-muted">Sin responsable</span></div>
+          <div className="rounded-xl border border-line bg-white p-3"><dt className="text-xs text-muted">Números vendidos</dt><dd className="mt-1 text-xl font-bold text-navy-900">{summary.soldSimulated + summary.soldReal}</dd><span className="text-xs text-muted">{summary.soldSimulated} DEMO · {summary.soldReal} reales</span></div>
+          <div className="rounded-xl border border-warning-line bg-warning-bg p-3"><dt className="text-xs text-warning-ink">Reservas activas</dt><dd className="mt-1 text-xl font-bold text-warning-ink-strong">{summary.reservations}</dd><span className="text-xs text-warning-ink">No cuentan como ventas</span></div>
+          <div className="rounded-xl border border-demo-line bg-demo-bg p-3"><dt className="text-xs text-demo-ink">Recaudación simulada · DEMO</dt><dd className="mt-1 text-base font-bold text-demo-ink-strong">{amountByCurrency(summary.revenueSimulated)}</dd><span className="text-xs text-demo-ink">No es ingreso real</span></div>
+          <div className="rounded-xl border border-line bg-white p-3"><dt className="text-xs text-muted">Ingresos reales</dt><dd className="mt-1 text-base font-bold text-navy-900">{amountByCurrency(summary.revenueReal)}</dd><span className="text-xs text-muted">Pagos confirmados</span></div>
+          <div className="rounded-xl border border-sky-200 bg-sky-50 p-3"><dt className="text-xs text-navy-800">Talonarios pendientes</dt><dd className="mt-1 text-xl font-bold text-navy-900">{summary.unassigned}</dd><span className="text-xs text-muted">Sin responsable</span></div>
         </dl>
       </section>
 
       {attention.length > 0 && (
-        <section aria-labelledby="attention-title" className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-          <h2 id="attention-title" className="font-semibold text-amber-950">Requieren atención</h2>
+        <section aria-labelledby="attention-title" className="rounded-2xl border border-warning-line bg-warning-bg p-4">
+          <h2 id="attention-title" className="font-semibold text-warning-ink-strong">Requieren atención</h2>
           <ul className="mt-2 grid gap-2 sm:grid-cols-2">
-            {attention.slice(0, 8).map((alert) => <li key={alert.id}><Link href={alert.href} className="text-sm font-medium text-amber-950 underline decoration-amber-500 underline-offset-2">{alert.message} →</Link></li>)}
+            {attention.slice(0, 8).map((alert) => <li key={alert.id}><Link href={alert.href} className="text-sm font-medium text-warning-ink-strong underline decoration-warning underline-offset-2">{alert.message} →</Link></li>)}
           </ul>
-          {attention.length > 8 && <p className="mt-2 text-xs text-amber-900">Hay {attention.length - 8} alertas más. Usa el filtro para ver todas las rifas que requieren atención.</p>}
+          {attention.length > 8 && <p className="mt-2 text-xs text-warning-ink">Hay {attention.length - 8} alertas más. Usa el filtro para ver todas las rifas que requieren atención.</p>}
         </section>
       )}
 
@@ -118,7 +119,7 @@ export function RaffleControlCenter({
             {(Object.keys(STATUS_LABEL) as RaffleListItem["status"][]).map((value) => <option key={value} value={value}>{STATUS_LABEL[value]}</option>)}
           </select>
         </label>
-        <button type="button" aria-pressed={attentionOnly} onClick={() => setAttentionOnly((v) => !v)} className={`min-h-11 rounded-xl border px-4 text-sm font-semibold ${attentionOnly ? "border-amber-600 bg-amber-100 text-amber-950" : "border-line bg-white text-navy-900"}`}>
+        <button type="button" aria-pressed={attentionOnly} onClick={() => setAttentionOnly((v) => !v)} className={`min-h-11 rounded-xl border px-4 text-sm font-semibold ${attentionOnly ? "border-warning bg-warning-bg-strong text-warning-ink-strong" : "border-line bg-white text-navy-900"}`}>
           {attentionOnly ? "✓ Requieren atención" : "Requieren atención"}
         </button>
       </section>
@@ -143,20 +144,20 @@ export function RaffleControlCenter({
                   {(r.unassignedBooklets > 0 || days !== null) && <div className="mt-3 space-y-1">
                     {r.unassignedBooklets > 0 && <p className="rounded-lg bg-sky-50 p-2 text-sm text-navy-900">{r.unassignedBooklets} talonarios sin asignar{canManage && r.numberingMode === "booklets" && <Link href={`/panel/rifas/${r.id}/responsables#folios`} className="ml-1 font-semibold underline">Asignar</Link>}</p>}
                     {(r.salesClosesAt || r.drawAt) && <p className="text-xs text-muted">Cierre {r.salesClosesAt ? formatZoned(new Date(r.salesClosesAt), timeZone) : "sin definir"} · Sorteo {r.drawAt ? formatZoned(new Date(r.drawAt), timeZone) : "sin definir"}</p>}
-                    {days !== null && <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-950">Cierra {days === 0 ? "hoy" : days === 1 ? "mañana" : `en ${days} días`}</p>}
+                    {days !== null && <p className="rounded-lg bg-warning-bg p-2 text-sm text-warning-ink-strong">Cierra {days === 0 ? "hoy" : days === 1 ? "mañana" : `en ${days} días`}</p>}
                   </div>}
 
                   <dl className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
                     <div className="rounded-lg bg-sky-50 p-2"><dt className="text-xs text-muted">Total</dt><dd className="font-semibold text-navy-900">{r.numberTotal}</dd></div>
-                    <div className="rounded-lg bg-violet-50 p-2"><dt className="text-xs text-muted">Vendidos · DEMO</dt><dd className="font-semibold text-violet-900">{r.simulatedSold}</dd></div>
-                    <div className="rounded-lg bg-amber-50 p-2"><dt className="text-xs text-muted">Reservas activas</dt><dd className="font-semibold text-amber-900">{r.activeReservations}</dd></div>
-                    <div className="rounded-lg bg-emerald-50 p-2"><dt className="text-xs text-muted">Disponibles</dt><dd className="font-semibold text-emerald-900">{r.availableNumbers}</dd></div>
+                    <div className="rounded-lg bg-demo-bg p-2"><dt className="text-xs text-muted">Vendidos · DEMO</dt><dd className="font-semibold text-demo-ink">{r.simulatedSold}</dd></div>
+                    <div className="rounded-lg bg-warning-bg p-2"><dt className="text-xs text-muted">Reservas activas</dt><dd className="font-semibold text-warning-ink">{r.activeReservations}</dd></div>
+                    <div className="rounded-lg bg-success-bg p-2"><dt className="text-xs text-muted">Disponibles</dt><dd className="font-semibold text-success-ink">{r.availableNumbers}</dd></div>
                     <div className="rounded-lg border border-line p-2"><dt className="text-xs text-muted">Vendidos reales</dt><dd className="font-semibold text-navy-900">{r.realSold}</dd></div>
-                    <div className="rounded-lg border border-line p-2"><dt className="text-xs text-muted">Porcentaje vendido</dt><dd className="font-semibold text-navy-900">{r.soldPercent.toLocaleString("es-CL", { maximumFractionDigits: 1 })}%</dd><span className="block text-[10px] text-muted">Reales + DEMO, sin reservas</span></div>
+                    <div className="rounded-lg border border-line p-2"><dt className="text-xs text-muted">Porcentaje vendido</dt><dd className="font-semibold text-navy-900">{r.soldPercent.toLocaleString("es-CL", { maximumFractionDigits: 1 })}%</dd><span className="block text-xs text-muted">Reales + DEMO, sin reservas</span></div>
                   </dl>
                   <dl className="mt-2 grid grid-cols-2 gap-2 text-sm">
-                    <div className="rounded-lg border border-violet-200 bg-violet-50 p-2"><dt className="text-[11px] text-violet-900">Ingreso simulado · DEMO</dt><dd className="font-semibold text-violet-950">{formatMoney(r.simulatedRevenueCents, r.currency)}</dd></div>
-                    <div className="rounded-lg border border-line p-2"><dt className="text-[11px] text-muted">Ingreso real confirmado</dt><dd className="font-semibold text-navy-900">{formatMoney(r.realRevenueCents, r.currency)}</dd></div>
+                    <div className="rounded-lg border border-demo-line bg-demo-bg p-2"><dt className="text-xs text-demo-ink">Ingreso simulado · DEMO</dt><dd className="font-semibold text-demo-ink-strong">{formatMoney(r.simulatedRevenueCents, r.currency)}</dd></div>
+                    <div className="rounded-lg border border-line p-2"><dt className="text-xs text-muted">Ingreso real confirmado</dt><dd className="font-semibold text-navy-900">{formatMoney(r.realRevenueCents, r.currency)}</dd></div>
                   </dl>
 
                   {r.status === "draft" && <p className="mt-3 rounded-xl bg-sky-50 p-2 text-sm text-navy-900"><span className="font-semibold">Siguiente paso:</span> {nextDraftAction({ prizeCount: r.prizeCount, numberTotal: r.numberTotal, numberCount: r.numberCount }).label}.</p>}

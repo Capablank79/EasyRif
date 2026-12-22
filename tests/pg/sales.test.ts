@@ -1,19 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { AuthorizationError } from "@/modules/organizations/permissions";
 import { campaignScheduleForDate, utcToZonedDateInput } from "@/modules/raffles/campaign";
+import { createMigratorSql, describePg, ensurePgProcessEnv } from "./harness";
 
-let local: Record<string, string | undefined> = {};
-try { local = parseEnv(readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8").replace(/^\uFEFF/, "")); } catch { /* no .env.local */ }
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const enabled = Boolean(APP && MIGRATOR);
-
-describe.skipIf(!enabled)("Centro de ventas (PostgreSQL real)", () => {
+describePg("Centro de ventas (PostgreSQL real)", () => {
   const tag = randomUUID().slice(0, 8);
   const secret = `test-secret-sales-${tag}-0000000000`;
   let mig: postgres.Sql;
@@ -28,20 +20,25 @@ describe.skipIf(!enabled)("Centro de ventas (PostgreSQL real)", () => {
   let outsiderId = "";
   let orgId = "";
   let raffleId = "";
+  let individualRaffleId = "";
+  let individualSlug = "";
   let slug = "";
   let sellerToken = "";
   const buyer = { name: "Comprador de Ventas", email: `comprador-${tag}@example.invalid` };
   const key = () => randomBytes(18).toString("base64url");
-  const reserve = (numbers: string[], seller?: string) => rsv.reserveNumbers(db, {
-    slug, numbers, requestKey: key(), buyer, sellerToken: seller,
-    participants: Object.fromEntries(numbers.map((n, i) => [n, { name: `Persona ${i + 1}`, email: `persona${i}-${tag}@example.invalid` }])),
-    consent: true,
-  }, { ttlMinutes: 10, maxSelection: 5 }, secret);
+  const reserve = async (numbers: string[], seller?: string, targetSlug = slug) => {
+    const res = await rsv.reserveNumbers(db, {
+      slug: targetSlug, numbers, requestKey: key(), buyer, sellerToken: seller,
+      participants: Object.fromEntries(numbers.map((n, i) => [n, { name: `Persona ${i + 1}`, email: `persona${i}-${tag}@example.invalid` }])),
+      consent: true,
+    }, { ttlMinutes: 10, maxSelection: 5 }, secret);
+    if (!res.token) throw new Error("expected token");
+    return { ...res, token: res.token };
+  };
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = APP;
-    process.env.BETTER_AUTH_SECRET = secret;
-    mig = postgres(MIGRATOR!, { max: 2, onnotice: () => {} });
+    ensurePgProcessEnv(secret);
+    mig = createMigratorSql(2);
     db = (await import("@/platform/db/client")).getDb();
     rsvc = await import("@/modules/raffles/service");
     csvc = await import("@/modules/campaigns/service");
@@ -68,6 +65,18 @@ describe.skipIf(!enabled)("Centro de ventas (PostgreSQL real)", () => {
     sellerToken = csvc.deriveSellerToken(seller.id, secret);
     await csvc.assignBooklets(db, ownerId, raffleId, seller.id, [1]);
     await rsvc.publishRaffle(db, ownerId, raffleId);
+
+    const individualDate = utcToZonedDateInput(new Date(Date.now() + 25 * 86_400_000), "America/Santiago");
+    const individualSchedule = campaignScheduleForDate(individualDate, "America/Santiago")!;
+    const individual = await rsvc.createRaffle(db, ownerId, orgId, {
+      title: `Ventas individuales ${tag}`, description: null, priceMinor: 2500, currency: "CLP", numberCount: 100,
+      drawDate: individualSchedule.drawAt, salesClosesAt: individualSchedule.salesClosesAt, drawAt: individualSchedule.drawAt,
+    });
+    individualSlug = individual.slug;
+    individualRaffleId = individual.id;
+    await rsvc.addPrize(db, ownerId, individual.id, { title: "Premio individual", description: null });
+    await rsvc.generateNumbers(db, ownerId, individual.id);
+    await rsvc.publishRaffle(db, ownerId, individual.id);
   });
 
   afterAll(async () => {
@@ -129,5 +138,29 @@ describe.skipIf(!enabled)("Centro de ventas (PostgreSQL real)", () => {
     expect(dashboard.operations.every((op) => op.responsible === null)).toBe(true);
     await expect(osvc.getExistingSalesReceipt(db, viewerId, raffleId, order.id)).rejects.toBeInstanceOf(AuthorizationError);
     await expect(osvc.getSalesDashboard(db, outsiderId, raffleId, osvc.parseSalesFilters({}))).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("Centro de Ventas individual: compra DEMO, participantes y comprobante sin folio ni responsable", async () => {
+    const purchased = await reserve(["001"], undefined, individualSlug);
+    await rsv.confirmSimulatedPurchase(db, purchased.token);
+    await receipts.getReceiptData(db, purchased.token);
+    const dashboard = await osvc.getSalesDashboard(db, ownerId, individualRaffleId, osvc.parseSalesFilters({}));
+    expect(dashboard.raffle.numberingMode).toBe("individual");
+    expect(dashboard.metrics).toMatchObject({
+      totalNumbers: 100, soldDemoNumbers: 1, soldRealNumbers: 0,
+      confirmedDemoOperations: 1, confirmedRealOperations: 0,
+      simulatedIncomeCents: 2500, realIncomeCents: 0,
+      activeReservations: 0, availableNumbers: 99,
+    });
+    expect(dashboard.sellers).toEqual([]);
+    expect(dashboard.operations[0]).toMatchObject({ numbers: ["001"], folios: [], responsible: null, state: "sold_demo" });
+
+    const detail = await osvc.getSaleOperationDetail(db, ownerId, dashboard.raffle.id, purchased.reservation.orderId);
+    expect(detail.items).toMatchObject([{ number: "001", folio: null, participant: { name: "Persona 1" } }]);
+    expect(detail.responsible).toBeNull();
+    const receipt = await osvc.getExistingSalesReceipt(db, ownerId, dashboard.raffle.id, purchased.reservation.orderId);
+    expect(receipt.numbers).toEqual(["001"]);
+    expect(receipt.verificationCode).toBeTypeOf("string");
+    expect(receipt.verificationCode.length).toBeGreaterThan(0);
   });
 });

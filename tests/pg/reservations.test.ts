@@ -1,24 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { campaignScheduleForDate, getAppTimeZone, utcToZonedDateInput } from "@/modules/raffles/campaign";
+import { createMigratorSql, describePg, ensurePgProcessEnv } from "./harness";
 
 /* Reservas de demostracion contra PostgreSQL real (easyrif_dev). Datos .invalid, limpiados al final. */
-let local: Record<string, string | undefined> = {};
-try {
-  local = parseEnv(
-    readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8").replace(/^\uFEFF/, ""),
-  );
-} catch {
-  /* sin .env.local */
-}
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const enabled = Boolean(APP && MIGRATOR);
-
-describe.skipIf(!enabled)("Reservas demo (PostgreSQL real)", () => {
+describePg("Reservas demo (PostgreSQL real)", () => {
   const tag = randomUUID().slice(0, 8);
   const SECRET = "test-secret-" + tag;
   let mig: postgres.Sql;
@@ -46,8 +33,8 @@ describe.skipIf(!enabled)("Reservas demo (PostgreSQL real)", () => {
     (await mig`SELECT status, reservation_id, reserved_until FROM raffle_numbers WHERE raffle_id = ${raffleId} AND number = ${n}`)[0];
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = APP;
-    mig = postgres(MIGRATOR!, { max: 2, onnotice: () => {} });
+    ensurePgProcessEnv();
+    mig = createMigratorSql(2);
     db = (await import("@/platform/db/client")).getDb();
     svc = await import("@/modules/reservations/service");
     rsvc = await import("@/modules/raffles/service");
@@ -55,8 +42,11 @@ describe.skipIf(!enabled)("Reservas demo (PostgreSQL real)", () => {
     [{ id: orgId }] = await mig`INSERT INTO organizations (name) VALUES (${"Org R " + tag}) RETURNING id`;
     await mig`INSERT INTO organization_members (organization_id, user_id, role, status) VALUES (${orgId}, ${userId}, 'owner', 'active')`;
     const mk = async (title: string, publish: boolean) => {
+      const date = utcToZonedDateInput(new Date(Date.now() + 30 * 86_400_000), getAppTimeZone());
+      const schedule = campaignScheduleForDate(date, getAppTimeZone())!;
       const r = await rsvc.createRaffle(db, userId, orgId, {
-        title, description: null, priceMinor: 1500, currency: "CLP", numberCount: 100, drawDate: null,
+        title, description: null, priceMinor: 1500, currency: "CLP", numberCount: 100,
+        drawDate: schedule.drawAt, salesClosesAt: schedule.salesClosesAt, drawAt: schedule.drawAt,
       });
       await rsvc.addPrize(db, userId, r.id, { title: "Premio", description: null });
       await rsvc.generateNumbers(db, userId, r.id);
@@ -117,13 +107,15 @@ describe.skipIf(!enabled)("Reservas demo (PostgreSQL real)", () => {
     expect((await state("032")).status).toBe("available");
   });
 
-  it("idempotencia: mismo requestKey devuelve el mismo pedido sin duplicar", async () => {
+  it("idempotencia: mismo requestKey devuelve el mismo pedido sin duplicar ni re-exponer el token", async () => {
     const k = key();
     const a = await reserve(["040"], k);
+    expect(a.replay).toBe(false);
+    expect(a.token).toMatch(svc.TOKEN_RE);
     const b = await reserve(["040"], k);
     expect(b.replay).toBe(true);
     expect(b.reservation.orderId).toBe(a.reservation.orderId);
-    expect(b.token).toBe(a.token);
+    expect(b.token).toBeNull();
     await expect(reserve(["041"], k)).rejects.toMatchObject({ code: "conflict" });
     const res = await Promise.allSettled(Array.from({ length: 6 }, () => reserve(["042"])));
     expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
@@ -156,21 +148,21 @@ describe.skipIf(!enabled)("Reservas demo (PostgreSQL real)", () => {
     expect(fresh.reservation.status).toBe("pending");
     expect((await mig`SELECT status FROM orders WHERE id = ${old.reservation.orderId}`)[0].status).toBe("expired");
     // El token viejo no libera ni confirma el numero ahora retenido por el pedido nuevo.
-    const view = await svc.releaseReservation(db, old.token);
+    const view = await svc.releaseReservation(db, old.token!);
     expect(view?.status).toBe("expired");
     expect((await state("070")).reservation_id).toBe(fresh.reservation.orderId);
-    expect((await svc.getReservation(db, fresh.token))?.status).toBe("pending");
+    expect((await svc.getReservation(db, fresh.token!))?.status).toBe("pending");
   });
 
   it("liberacion: solo la reserva propia; idempotente; libera para otros", async () => {
     const mine = await reserve(["080"]);
     const other = await reserve(["081"]);
-    const rel = await svc.releaseReservation(db, mine.token);
+    const rel = await svc.releaseReservation(db, mine.token!);
     expect(rel?.status).toBe("cancelled");
     expect((await state("080")).status).toBe("available");
     expect((await state("081")).status).toBe("reserved");
-    expect((await svc.releaseReservation(db, mine.token))?.status).toBe("cancelled");
-    expect((await svc.getReservation(db, other.token))?.status).toBe("pending");
+    expect((await svc.releaseReservation(db, mine.token!))?.status).toBe("cancelled");
+    expect((await svc.getReservation(db, other.token!))?.status).toBe("pending");
     await expect(reserve(["080"])).resolves.toBeTruthy();
   });
 

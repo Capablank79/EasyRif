@@ -20,6 +20,7 @@ interface PageData {
 const LABEL: Record<Status, string> = { available: "Disponible", reserved: "Reservado", simulated_sold: "Vendido (simulado)", sold: "Vendido" };
 const COUNT_LABEL: Record<Status, string> = { available: "Disponibles", reserved: "Reservados", simulated_sold: "Vendidos (simulado)", sold: "Vendidos reales" };
 const PAGE_SIZE = 100;
+const PHONE_RE = /^[0-9+()\-\s]{6,20}$/;
 const newKey = () => crypto.randomUUID().replace(/-/g, "");
 
 export function NumberPicker({
@@ -55,8 +56,12 @@ export function NumberPicker({
   const [requestKey, setRequestKey] = useState("");
   const [showForm, setShowForm] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const formTitleRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (showForm) formRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (showForm) {
+      formRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      formTitleRef.current?.focus({ preventScroll: true });
+    }
   }, [showForm]);
   const [reloadTick, setReloadTick] = useState(0);
   const [state, formAction, pending] = useActionState<ReserveState, FormData>(async (prev, fd) => {
@@ -82,7 +87,14 @@ export function NumberPicker({
         if (sellerToken) p.set("seller", sellerToken);
         const res = await fetch(`/api/rifas/${encodeURIComponent(slug)}/numeros?${p}`, { signal: ctrl.signal });
         if (!res.ok) throw new Error("http");
-        setData((await res.json()) as PageData);
+        const json = (await res.json()) as PageData;
+        setData(json);
+        if (sellerToken && json.booklets?.length) {
+          const valid = json.booklets.some((b) => String(b.folio) === folio);
+          if (!folio || !valid) {
+            setFolio(String(json.booklets[0].folio));
+          }
+        }
         setLoadError(false);
       } catch (e) {
         if ((e as Error).name !== "AbortError") setLoadError(true);
@@ -152,8 +164,15 @@ export function NumberPicker({
       )}
 
       {!showForm && <>
+      {loading && data === null && (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-hidden="true">
+          {Array.from({ length: 4 }).map((_, idx) => (
+            <div key={idx} className="h-16 animate-pulse rounded-xl border border-line bg-sky-50" />
+          ))}
+        </div>
+      )}
       {data && (
-        <dl className="grid grid-cols-3 gap-2 text-center">
+        <dl className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
           {(["available", "reserved", "simulated_sold", "sold"] as const).map((s) => (
             <div key={s} className="rounded-xl border border-line bg-white p-2">
               <dt className="text-xs text-muted">{COUNT_LABEL[s]}</dt>
@@ -228,16 +247,40 @@ export function NumberPicker({
       )}
 
       <div aria-busy={loading} role="group" aria-label="Números de la rifa" className="min-h-40">
+        {loading && data === null && (
+          <div role="status" aria-label="Cargando números">
+            <span className="sr-only">Cargando números…</span>
+            <ul
+              aria-hidden="true"
+              className={
+                isBooklets
+                  ? "grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6"
+                  : "grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10"
+              }
+            >
+              {Array.from({ length: isBooklets ? 12 : 24 }).map((_, idx) => (
+                <li key={idx} className="min-h-11 animate-pulse rounded-lg border border-line bg-sky-50" />
+              ))}
+            </ul>
+          </div>
+        )}
+        {loading && data !== null && (
+          <p role="status" className="mb-2 text-xs font-medium text-muted">
+            Actualizando números…
+          </p>
+        )}
         {data && data.items.length === 0 && !loading && (
           <p className="rounded-xl bg-sky-50 p-4 text-sm text-navy-900">
             No hay números que coincidan. Prueba con otro número o cambia el filtro a «Todos».
           </p>
         )}
+        {data && (
         <ul
           className={
-            isBooklets
+            (isBooklets
               ? "grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6"
-              : "grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10"
+              : "grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10") +
+            (loading ? " opacity-60 transition-opacity" : "")
           }
         >
           {data?.items.map((it) => {
@@ -266,7 +309,7 @@ export function NumberPicker({
                   }
                 >
                   <span className="whitespace-nowrap">{it.label}</span>
-                  <span className="text-[10px] font-normal leading-none">
+                  <span className="text-xs font-normal leading-none">
                     {isSel ? "Elegido" : free ? "Libre" : LABEL[it.status]}
                   </span>
                 </button>
@@ -274,6 +317,7 @@ export function NumberPicker({
             );
           })}
         </ul>
+        )}
       </div>
 
       {data && data.total > data.pageSize && (
@@ -348,7 +392,7 @@ export function NumberPicker({
           className="space-y-3 rounded-2xl border border-line bg-white p-4"
           aria-labelledby="form-reserva-titulo"
         >
-          <h3 id="form-reserva-titulo" className="font-bold text-navy-900">
+          <h3 id="form-reserva-titulo" ref={formTitleRef} tabIndex={-1} className="font-bold text-navy-900">
             Paso 2: datos del comprador y participantes
           </h3>
           <p className="rounded-xl bg-sky-50 p-3 text-sm text-navy-900">
@@ -381,19 +425,20 @@ export function NumberPicker({
                 Participante de cada número ({sorted.length})
               </legend>
               <p className="text-xs text-muted">
-                Indica quién participa con cada número. Puedes registrar al comprador o a otra persona; el teléfono es opcional.
+                Indica quién participa con cada número. Puedes registrar al comprador o a otra persona; si indicas un teléfono válido, el correo es opcional.
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setParts((p) => ({ ...p, ...Object.fromEntries(sorted.map((n) => [n, { ...buyer }])) }));
                 }}
-                className="min-h-11 rounded-xl border border-line px-3 text-sm font-semibold"
+                className="min-h-11 rounded-xl border border-line px-3 text-sm font-semibold hover:bg-sky-50"
               >
-                Copiar los datos del comprador a todos
+                Todos los números a nombre del comprador
               </button>
               {sorted.map((n, i) => {
                 const v = parts[n] ?? { name: "", email: "", phone: "" };
+                const hasValidPhone = PHONE_RE.test(v.phone.trim()) || PHONE_RE.test(buyer.phone.trim());
                 const set = (k: "name" | "email" | "phone", val: string) =>
                   setParts((p) => ({ ...p, [n]: { ...(p[n] ?? { name: "", email: "", phone: "" }), [k]: val } }));
                 return (
@@ -404,11 +449,11 @@ export function NumberPicker({
                       <input aria-label={`Nombre del participante ${i + 1}`} required minLength={2} maxLength={100} value={v.name} onChange={(e) => set("name", e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-line px-3" />
                     </label>
                     <label className="block text-sm">
-                      Correo del participante
-                      <input aria-label={`Correo del participante ${i + 1}`} type="email" required maxLength={254} value={v.email} onChange={(e) => set("email", e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-line px-3" />
+                      Correo del participante (opcional si indica teléfono)
+                      <input aria-label={`Correo del participante ${i + 1}`} type="email" required={!hasValidPhone} maxLength={254} value={v.email} onChange={(e) => set("email", e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-line px-3" />
                     </label>
                     <label className="block text-sm">
-                      Teléfono (opcional)
+                      Teléfono (opcional si indica correo)
                       <input aria-label={`Teléfono del participante ${i + 1}`} type="tel" maxLength={20} value={v.phone} onChange={(e) => set("phone", e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-line px-3" />
                     </label>
                   </div>

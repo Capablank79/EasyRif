@@ -26,6 +26,7 @@ export const raffleStatus = pgEnum("raffle_status", [
   "published",
   "closed",
   "drawn",
+  "cancelled",
 ]);
 /** BUILD-008: `individual` (numeración clásica) o `booklets` (talonarios foliados). */
 export const numberingMode = pgEnum("numbering_mode", ["individual", "booklets"]);

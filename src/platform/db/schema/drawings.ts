@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { createdAt, updatedAt } from "./columns";
 import { drawingStatus, redemptionStatus } from "./enums";
+import { users } from "./identity";
 import { orderItems } from "./orders";
 import { prizes, raffles } from "./raffles";
 
@@ -120,6 +121,11 @@ export const simulationRuns = pgTable(
       foreignColumns: [raffles.id, raffles.organizationId],
     }).onDelete("cascade"),
     unique("simulation_runs_id_raffle_uq").on(t.id, t.raffleId),
+    foreignKey({
+      name: "simulation_runs_created_by_fk",
+      columns: [t.createdBy],
+      foreignColumns: [users.id],
+    }).onDelete("set null"),
     unique("simulation_runs_idem_uq").on(t.raffleId, t.idempotencyKey),
     index("simulation_runs_raffle_created_idx").on(t.raffleId, t.createdAt),
     check("simulation_runs_is_simulation", sql`${t.isSimulation} = true`),

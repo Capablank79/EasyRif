@@ -13,6 +13,7 @@ export function SellerExcelImport({ raffleId }: { raffleId: string }) {
   const [preview, setPreview] = useState<SellerImportPreview | null>(null);
   const [result, setResult] = useState<SellerImportResult | null>(null);
   const [error, setError] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [pending, startTransition] = useTransition();
 
   function onFile(e: ChangeEvent<HTMLInputElement>) {
@@ -40,10 +41,16 @@ export function SellerExcelImport({ raffleId }: { raffleId: string }) {
     });
   }
 
-  function confirmImport() {
+  function requestConfirmImport() {
     if (!file || !preview) return;
     const candidates = preview.ready + preview.existing;
-    if (!candidates || !window.confirm(`Se procesarán ${candidates} filas válidas. Los conflictos se omitirán y los folios asignados a otra persona no cambiarán. ¿Importar ahora?`)) return;
+    if (!candidates) return;
+    setConfirmOpen(true);
+  }
+
+  function executeImport() {
+    if (!file || !preview) return;
+    setConfirmOpen(false);
     startTransition(async () => {
       const response = await importSellerWorkbookAction(data());
       setError(response.error ?? "");
@@ -98,10 +105,50 @@ export function SellerExcelImport({ raffleId }: { raffleId: string }) {
               </li>
             ))}
           </ul>
-          <button type="button" onClick={confirmImport} disabled={pending || preview.ready + preview.existing === 0} className="min-h-11 w-full rounded-xl bg-navy-900 px-4 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto">
+          <button type="button" onClick={requestConfirmImport} disabled={pending || preview.ready + preview.existing === 0} className="min-h-11 w-full rounded-xl bg-navy-900 px-4 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto">
             {pending ? "Importando…" : "Confirmar importación"}
           </button>
           <p className="text-xs text-muted">La confirmación vuelve a validar el archivo, los permisos y la disponibilidad vigente de cada folio.</p>
+        </div>
+      )}
+      {confirmOpen && preview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="import-confirm-title"
+          aria-describedby="import-confirm-desc"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/50 p-4"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !pending) setConfirmOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-line bg-white p-6 shadow-xl">
+            <h4 id="import-confirm-title" className="text-lg font-semibold text-navy-950">
+              Confirmar importación
+            </h4>
+            <p id="import-confirm-desc" className="text-sm text-navy-900">
+              Se procesarán {preview.ready + preview.existing} filas válidas. Los conflictos se omitirán y los folios asignados a otra persona no cambiarán. ¿Deseas importar ahora?
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => setConfirmOpen(false)}
+                className="min-h-11 rounded-xl border border-line bg-white px-4 text-sm font-semibold text-navy-900 hover:bg-sky-50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={pending}
+                autoFocus
+                onClick={executeImport}
+                className="min-h-11 rounded-xl bg-navy-900 px-4 text-sm font-semibold text-white hover:bg-navy-700 disabled:opacity-50"
+              >
+                {pending ? "Importando…" : "Importar ahora"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

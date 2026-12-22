@@ -3,7 +3,7 @@ import { PublicUrlError, resolvePublicBaseUrl } from "@/modules/receipts/base-ur
 import { buildReceiptPdf } from "@/modules/receipts/pdf";
 import { getReceiptData, ReceiptError } from "@/modules/receipts/service";
 import { publicReference } from "@/modules/receipts/verification";
-import { rateLimit } from "@/modules/reservations/rate-limit";
+import { checkRateLimit, extractClientIp } from "@/modules/reservations/rate-limit";
 import { getDb } from "@/platform/db/client";
 
 export const dynamic = "force-dynamic";
@@ -17,8 +17,8 @@ const SECURITY = {
 
 /** Descarga del comprobante PDF; la credencial es el token privado de la reserva (nunca va en el PDF). */
 export async function GET(req: Request, ctx: { params: Promise<{ token: string }> }) {
-  const ip = (req.headers.get("x-forwarded-for") ?? "local").split(",")[0].trim().slice(0, 64);
-  if (!rateLimit(`pdf:${ip}`, 30, 60_000))
+  const ip = extractClientIp(req.headers);
+  if (!(await checkRateLimit(`pdf:${ip}`, 30, 60_000)))
     return NextResponse.json({ error: "Demasiadas solicitudes" }, { status: 429, headers: SECURITY });
   const { token } = await ctx.params;
   try {

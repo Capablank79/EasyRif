@@ -5,9 +5,11 @@ import { ButtonLink } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Container } from "@/components/ui/container";
 import { PanelNav } from "@/components/layout/panel-nav";
+import { RaffleSubnav } from "../../raffle-subnav";
 import { requireUser } from "@/modules/auth/session";
 import { AuthorizationError } from "@/modules/organizations/permissions";
 import { formatMoney, formatZoned, getAppTimeZone, UUID_RE } from "@/modules/raffles";
+import { getRaffleDetail, RaffleError } from "@/modules/raffles/service";
 import { getSaleOperationDetail, SALE_STATE_LABEL, SalesError } from "@/modules/orders/sales-service";
 import { getDb } from "@/platform/db/client";
 
@@ -23,11 +25,15 @@ export default async function SaleOperationPage({ params }: { params: Promise<{ 
   const { id, orderId } = await params;
   if (!UUID_RE.test(id) || !UUID_RE.test(orderId)) notFound();
   const user = await requireUser();
-  let operation;
+  const db = getDb();
+  let operation, raffle;
   try {
-    operation = await getSaleOperationDetail(getDb(), user.id, id, orderId);
+    [operation, { raffle }] = await Promise.all([
+      getSaleOperationDetail(db, user.id, id, orderId),
+      getRaffleDetail(db, user.id, id),
+    ]);
   } catch (error) {
-    if (error instanceof SalesError || error instanceof AuthorizationError) notFound();
+    if (error instanceof SalesError || error instanceof RaffleError || error instanceof AuthorizationError) notFound();
     throw error;
   }
   const tz = getAppTimeZone();
@@ -37,8 +43,14 @@ export default async function SaleOperationPage({ params }: { params: Promise<{ 
       <div className="mt-1 flex flex-wrap items-center gap-2"><h1 className="text-2xl font-bold">Detalle de operación</h1><Badge tone={operation.isDemo ? "demo" : "neutral"}>{operation.isDemo ? "DEMO" : "Real"}</Badge><Badge>{SALE_STATE_LABEL[operation.state]}</Badge></div>
     </Container></section>
     <Container className="space-y-5 py-6">
-      <PanelNav active="rifas" />
-      <ButtonLink href={`/panel/rifas/${id}/ventas`} variant="ghost" className="w-full sm:w-auto">← Volver a ventas</ButtonLink>
+      <PanelNav active="rifas" orgId={raffle.organizationId} />
+      <RaffleSubnav
+        raffleId={id}
+        orgId={raffle.organizationId}
+        active="ventas"
+        isBooklets={raffle.numberingMode === "booklets"}
+      />
+      <ButtonLink href={`/panel/rifas/${id}/ventas?org=${raffle.organizationId}`} variant="ghost" className="w-full sm:w-auto">← Volver a ventas</ButtonLink>
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div><h2 className="text-lg font-semibold text-navy-950">Operación</h2><p className="mt-1 text-sm text-muted">{formatZoned(operation.createdAt, tz)}</p></div>

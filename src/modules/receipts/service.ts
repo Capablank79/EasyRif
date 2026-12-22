@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { participationLabel } from "@/modules/raffles/booklets";
-import { expireStale, hashValue, TOKEN_RE } from "@/modules/reservations/service";
+import { hashValue, TOKEN_RE } from "@/modules/reservations/service";
 import type { Database } from "@/platform/db/types";
 import { deriveVerificationCode, hashVerificationCode, VERIFICATION_CODE_RE } from "./verification";
 
@@ -44,6 +44,7 @@ interface OrderRow {
   total_cents: number;
   currency: string;
   expires_at: Date | string;
+  past: boolean;
   verification_hash: string | null;
   receipt_issued_at: Date | string | null;
   title: string;
@@ -67,7 +68,6 @@ export async function getReceiptData(db: Database, token: string): Promise<Recei
       await tx.execute(sql`SELECT "id", "raffle_id" FROM "orders" WHERE "access_token_hash" = ${tokenHash} AND "is_demo"`),
     );
     if (!found) throw new ReceiptError("not_found", "Reserva no encontrada");
-    await expireStale(tx, found.raffle_id);
 
     const code = deriveVerificationCode(found.id);
     await tx.execute(sql`
@@ -77,6 +77,7 @@ export async function getReceiptData(db: Database, token: string): Promise<Recei
     const [o] = rowsOf<OrderRow>(
       await tx.execute(sql`
         SELECT o."id", o."raffle_id", o."status", o."total_cents", o."currency", o."expires_at",
+               (o."expires_at" <= clock_timestamp() OR (r."sales_closes_at" IS NOT NULL AND clock_timestamp() >= r."sales_closes_at")) AS past,
                o."verification_hash", o."receipt_issued_at", r."title", r."price_cents", g."name" AS org_name,
                (SELECT ae."created_at" FROM "audit_events" ae WHERE ae."organization_id" = o."organization_id"
                  AND ae."entity_type" = 'demo_purchase' AND ae."entity_id" = o."id" AND ae."action" = 'demo.purchase_confirmed'
@@ -103,9 +104,11 @@ export async function getReceiptData(db: Database, token: string): Promise<Recei
         JOIN "raffle_numbers" n ON n."id" = i."raffle_number_id"
         WHERE p."order_id" = ${found.id} ORDER BY n."number"`),
     );
+    const effectiveStatus: DemoStatus =
+      o.status === "pending" && !o.simulation_confirmed_at && o.past ? "expired" : o.status;
     return {
       orderId: o.id,
-      status: o.status,
+      status: effectiveStatus,
       raffleTitle: o.title,
       organizerName: o.org_name,
       numbers: nums.map((n) => participationLabel(n.number, n.local_number !== null)),
@@ -149,7 +152,8 @@ export async function getVerification(db: Database, code: string): Promise<Publi
     simulation_confirmed_at: Date | string | null; simulation_paid_at: Date | string | null;
   }>(
     await db.execute(sql`
-      SELECT o."id", o."status", o."expires_at", r."title", (o."expires_at" <= now()) AS past,
+      SELECT o."id", o."status", o."expires_at", r."title",
+        (o."expires_at" <= clock_timestamp() OR (r."sales_closes_at" IS NOT NULL AND clock_timestamp() >= r."sales_closes_at")) AS past,
         (SELECT ae."created_at" FROM "audit_events" ae WHERE ae."organization_id" = o."organization_id"
           AND ae."entity_type" = 'demo_purchase' AND ae."entity_id" = o."id" AND ae."action" = 'demo.purchase_confirmed'
           ORDER BY ae."created_at" LIMIT 1) AS simulation_confirmed_at,
@@ -166,7 +170,7 @@ export async function getVerification(db: Database, code: string): Promise<Publi
       WHERE i."order_id" = ${o.id} ORDER BY n."number"`),
   );
   const expiresAt = new Date(o.expires_at);
-  const status: DemoStatus = o.status === "pending" && o.past ? "expired" : o.status;
+  const status: DemoStatus = o.status === "pending" && !o.simulation_confirmed_at && o.past ? "expired" : o.status;
   return {
     reference: o.id.slice(0, 8).toUpperCase(),
     status,

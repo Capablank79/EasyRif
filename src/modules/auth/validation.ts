@@ -44,3 +44,30 @@ export function validateLogin(input: { email: string; password: string }) {
   }
   return { email, password: input.password };
 }
+
+/** Correo válido para solicitar recuperación de contraseña, o null. */
+export function validateResetRequestEmail(raw: string): string | null {
+  const email = normalizeEmail(raw);
+  return EMAIL_RE.test(email) && email.length <= 254 ? email : null;
+}
+
+export interface ResetPasswordErrors {
+  password?: string;
+}
+
+/** Nueva contraseña al restablecer: longitud válida y coincide con su confirmación. */
+export function validateNewPassword(
+  password: string,
+  confirmPassword: string,
+): { ok: true; value: string } | { ok: false; errors: ResetPasswordErrors } {
+  if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+    return {
+      ok: false,
+      errors: { password: `La contraseña debe tener entre ${MIN_PASSWORD_LENGTH} y ${MAX_PASSWORD_LENGTH} caracteres.` },
+    };
+  }
+  if (password !== confirmPassword) {
+    return { ok: false, errors: { password: "Las contraseñas no coinciden." } };
+  }
+  return { ok: true, value: password };
+}

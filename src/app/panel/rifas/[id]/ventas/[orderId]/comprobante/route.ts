@@ -6,7 +6,7 @@ import { resolvePublicBaseUrl, PublicUrlError } from "@/modules/receipts/base-ur
 import { buildReceiptPdf } from "@/modules/receipts/pdf";
 import { ReceiptError } from "@/modules/receipts/service";
 import { publicReference } from "@/modules/receipts/verification";
-import { rateLimit } from "@/modules/reservations/rate-limit";
+import { checkRateLimit, extractClientIp } from "@/modules/reservations/rate-limit";
 import { UUID_RE } from "@/modules/raffles";
 import { getDb } from "@/platform/db/client";
 
@@ -16,8 +16,8 @@ export const runtime = "nodejs";
 const SECURITY = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string; orderId: string }> }) {
-  const ip = (req.headers.get("x-forwarded-for") ?? "local").split(",")[0].trim().slice(0, 64);
-  if (!rateLimit(`panel-receipt:${ip}`, 30, 60_000)) return NextResponse.json({ error: "Demasiadas solicitudes" }, { status: 429, headers: SECURITY });
+  const ip = extractClientIp(req.headers);
+  if (!(await checkRateLimit(`panel-receipt:${ip}`, 30, 60_000))) return NextResponse.json({ error: "Demasiadas solicitudes" }, { status: 429, headers: SECURITY });
   const { id, orderId } = await ctx.params;
   if (!UUID_RE.test(id) || !UUID_RE.test(orderId)) return NextResponse.json({ error: "No encontrado" }, { status: 404, headers: SECURITY });
   const user = await getSessionUser();

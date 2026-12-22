@@ -6,6 +6,7 @@ import { ButtonLink } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Container } from "@/components/ui/container";
 import { PanelNav } from "@/components/layout/panel-nav";
+import { RaffleSubnav } from "../raffle-subnav";
 import { requireUser } from "@/modules/auth/session";
 import { AuthorizationError } from "@/modules/organizations/permissions";
 import { UUID_RE, formatFolio, keyWidths, seriesLabel } from "@/modules/raffles";
@@ -55,7 +56,8 @@ export default async function TalonariosPage({
       </section>
       <Container className="space-y-6 py-6">
         <PanelNav active="rifas" orgId={r.organizationId} />
-        <ButtonLink href={`/panel/rifas/${r.id}`} variant="ghost" className="w-full sm:w-auto">
+        <RaffleSubnav raffleId={r.id} orgId={r.organizationId} active="talonarios" isBooklets />
+        <ButtonLink href={`/panel/rifas/${r.id}?org=${r.organizationId}`} variant="ghost" className="w-full sm:w-auto">
           ← Volver a la rifa
         </ButtonLink>
 

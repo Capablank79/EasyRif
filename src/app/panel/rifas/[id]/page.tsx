@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { ButtonLink } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Container } from "@/components/ui/container";
 import { PanelNav } from "@/components/layout/panel-nav";
+import { RaffleSubnav } from "./raffle-subnav";
 import { requireUser } from "@/modules/auth/session";
 import { AuthorizationError, can } from "@/modules/organizations/permissions";
 import {
@@ -19,7 +21,7 @@ import {
   getAppTimeZone,
   utcToZonedDateInput,
 } from "@/modules/raffles";
-import { AddPrizeForm, GenerateNumbersForm, PrizeItem, PublishForm, RaffleForm } from "@/modules/raffles/forms";
+import { AddPrizeForm, CancelRaffleForm, DeleteRaffleForm, GenerateNumbersForm, PrizeItem, PublishForm, RaffleForm } from "@/modules/raffles/forms";
 import { ImageControl } from "@/modules/raffles/image-control";
 import { nextDraftAction } from "@/modules/raffles/guidance";
 import { RaffleError, checkPublishable, getRaffleDetail } from "@/modules/raffles/service";
@@ -39,10 +41,12 @@ export default async function RifaDetallePage({ params }: { params: Promise<{ id
     if (e instanceof RaffleError || e instanceof AuthorizationError) notFound();
     throw e;
   }
-  const { raffle: r, role, prizes, numbers } = d;
+  const { raffle: r, role, prizes, numbers, orderCount } = d;
   const isDraft = r.status === "draft";
   const canEdit = isDraft && can(role, "raffle:edit_draft");
   const canPublish = isDraft && can(role, "raffle:publish");
+  const canDelete = can(role, "raffle:delete") && orderCount === 0;
+  const canCancel = r.status === "published" && can(role, "raffle:cancel");
   const check = checkPublishable(r, prizes.length, numbers.total);
   const numbersDone = numbers.total === r.numberCount;
   const isBooklets = r.numberingMode === "booklets";
@@ -64,11 +68,17 @@ export default async function RifaDetallePage({ params }: { params: Promise<{ id
       </section>
       <Container className="space-y-6 py-6">
         <PanelNav active="rifas" orgId={r.organizationId} />
+        <RaffleSubnav
+          raffleId={r.id}
+          orgId={r.organizationId}
+          active="resumen"
+          isBooklets={isBooklets}
+          canSeeSales={can(role, "orders:read")}
+        />
         <div className="flex flex-wrap gap-2">
           <ButtonLink href={`/panel/rifas?org=${r.organizationId}`} variant="ghost" className="w-full sm:w-auto">
             ← Volver a mis rifas
           </ButtonLink>
-          {can(role, "orders:read") && <ButtonLink href={`/panel/rifas/${r.id}/ventas`} className="w-full sm:w-auto">Ventas</ButtonLink>}
         </div>
 
         {!canEdit && (
@@ -335,6 +345,51 @@ export default async function RifaDetallePage({ params }: { params: Promise<{ id
           <h2 className="text-lg font-semibold text-navy-900">Próximamente</h2>
           <p className="mt-1 text-sm text-muted">Las ventas reales, el sorteo oficial y los pagos aún no están disponibles. Las reservas, comprobantes y simulaciones funcionan solo en modo demostración.</p>
         </Card>
+
+        {(canDelete || canCancel || (can(role, "raffle:delete") && orderCount > 0)) && (
+          <Card className="border-red-200 bg-red-50/40" aria-labelledby="zona-peligro">
+            <h2 id="zona-peligro" className="text-lg font-semibold text-red-900">
+              Zona de peligro
+            </h2>
+
+            {canCancel && (
+              <div className="mt-3">
+                <p className="text-sm text-red-900">
+                  Esta rifa está publicada. Si ya no se va a vender (por ejemplo, pasó la fecha del sorteo sin
+                  completar la venta), puedes <strong>cancelarla</strong>: deja de aceptar reservas, pero{" "}
+                  <strong>no borra nada</strong>; los pedidos y participantes quedan guardados para que gestiones los
+                  reembolsos correspondientes.
+                </p>
+                <div className="mt-3 max-w-xl">
+                  <CancelRaffleForm raffleId={r.id} />
+                </div>
+              </div>
+            )}
+
+            {canDelete ? (
+              <div className={canCancel ? "mt-6 border-t border-red-200 pt-6" : "mt-3"}>
+                <p className="text-sm text-red-900">
+                  Esta rifa nunca tuvo pedidos ni reservas: se puede eliminar por completo, para siempre.
+                </p>
+                <div className="mt-4 max-w-xl">
+                  <DeleteRaffleForm raffleId={r.id} organizationId={r.organizationId} title={r.title} />
+                </div>
+              </div>
+            ) : (
+              can(role, "raffle:delete") &&
+              orderCount > 0 && (
+                <p className={`text-sm text-red-900 ${canCancel ? "mt-6 border-t border-red-200 pt-6" : "mt-3"}`}>
+                  No se puede eliminar: tiene {orderCount} {orderCount === 1 ? "pedido o reserva registrada" : "pedidos o reservas registradas"} (incluye
+                  demostración). Esos datos siguen disponibles en{" "}
+                  <Link href={`/panel/rifas/${r.id}/ventas`} className="font-semibold underline">
+                    Ventas
+                  </Link>{" "}
+                  para gestionar reembolsos.
+                </p>
+              )
+            )}
+          </Card>
+        )}
       </Container>
     </>
   );

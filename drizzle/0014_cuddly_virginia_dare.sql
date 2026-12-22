@@ -1,0 +1,1 @@
+ALTER TYPE "public"."raffle_status" ADD VALUE 'cancelled';

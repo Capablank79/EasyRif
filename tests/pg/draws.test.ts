@@ -1,22 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { createAppSql, createMigratorSql, describePg, ensurePgProcessEnv } from "./harness";
 
 /* Simulación de sorteos (BUILD-009) contra PostgreSQL real. Datos .invalid, limpiados al final. */
-let local: Record<string, string | undefined> = {};
-try {
-  local = parseEnv(readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8").replace(/^\uFEFF/, ""));
-} catch {
-  /* sin .env.local */
-}
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const enabled = Boolean(APP && MIGRATOR);
-
-describe.skipIf(!enabled)("Simulación de sorteos (PostgreSQL real)", () => {
+describePg("Simulación de sorteos (PostgreSQL real)", () => {
   const tag = randomUUID().slice(0, 8);
   let mig: postgres.Sql;
   let rsvc: typeof import("@/modules/raffles/service");
@@ -44,8 +32,8 @@ describe.skipIf(!enabled)("Simulación de sorteos (PostgreSQL real)", () => {
   };
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = APP;
-    mig = postgres(MIGRATOR!, { max: 4, onnotice: () => {} });
+    ensurePgProcessEnv();
+    mig = createMigratorSql(4);
     db = (await import("@/platform/db/client")).getDb();
     rsvc = await import("@/modules/raffles/service");
     draws = await import("@/modules/drawings/service");
@@ -232,7 +220,7 @@ describe.skipIf(!enabled)("Simulación de sorteos (PostgreSQL real)", () => {
   });
 
   it("el rol de la aplicación tampoco puede modificar el historial ni escribir resultados oficiales de forma indebida", async () => {
-    const app = postgres(APP!, { max: 1, onnotice: () => {} });
+    const app = createAppSql(1);
     try {
       const { run } = await draws.runDrawSimulation(db, ids.owner, raffleId, { ...synth, idempotencyKey: key() });
       await expect(app`UPDATE simulation_draws SET folio = 5 WHERE run_id = ${run.id}`).rejects.toThrow(/inmutables/);

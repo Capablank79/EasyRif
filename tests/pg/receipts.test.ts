@@ -1,25 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { campaignScheduleForDate, getAppTimeZone, utcToZonedDateInput } from "@/modules/raffles/campaign";
 import { decodeQr } from "../helpers/pdf";
+import { createMigratorSql, describePg, ensurePgProcessEnv } from "./harness";
 
 /* Comprobante PDF y verificacion contra PostgreSQL real. Datos .invalid, limpiados al final. */
-let local: Record<string, string | undefined> = {};
-try {
-  local = parseEnv(
-    readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8").replace(/^\uFEFF/, ""),
-  );
-} catch {
-  /* sin .env.local */
-}
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const enabled = Boolean(APP && MIGRATOR);
-
-describe.skipIf(!enabled)("Comprobante y verificacion (PostgreSQL real)", () => {
+describePg("Comprobante y verificacion (PostgreSQL real)", () => {
   const tag = randomUUID().slice(0, 8);
   const SECRET = "test-secret-receipts-" + tag + "-0000000000";
   let mig: postgres.Sql;
@@ -35,8 +22,8 @@ describe.skipIf(!enabled)("Comprobante y verificacion (PostgreSQL real)", () => 
   const key = () => randomBytes(18).toString("base64url");
   const buyer = { name: "Comprador Demo", email: `c-${tag}@example.invalid` };
   const cfg = { ttlMinutes: 10, maxSelection: 5 };
-  const reserve = (numbers: string[]) =>
-    svc.reserveNumbers(db, {
+  const reserve = async (numbers: string[]) => {
+    const res = await svc.reserveNumbers(db, {
       slug,
       numbers,
       requestKey: key(),
@@ -44,22 +31,27 @@ describe.skipIf(!enabled)("Comprobante y verificacion (PostgreSQL real)", () => 
       participants: Object.fromEntries(numbers.map((n, i) => [n, { name: `Participante ${i + 1}`, email: `p${i}-${tag}@example.invalid` }])),
       consent: true,
     }, cfg, SECRET);
+    if (!res.token) throw new Error("expected token");
+    return { ...res, token: res.token };
+  };
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = APP;
-    process.env.BETTER_AUTH_SECRET = SECRET;
-    mig = postgres(MIGRATOR!, { max: 2, onnotice: () => {} });
+    ensurePgProcessEnv(SECRET);
+    mig = createMigratorSql(2);
     db = (await import("@/platform/db/client")).getDb();
     svc = await import("@/modules/reservations/service");
     rcpt = await import("@/modules/receipts/service");
     ver = await import("@/modules/receipts/verification");
     pdfm = await import("@/modules/receipts/pdf");
     const rsvc = await import("@/modules/raffles/service");
+    const date = utcToZonedDateInput(new Date(Date.now() + 30 * 86_400_000), getAppTimeZone());
+    const schedule = campaignScheduleForDate(date, getAppTimeZone())!;
     [{ id: userId }] = await mig`INSERT INTO users (email, display_name) VALUES (${`own-${tag}@example.invalid`}, 'Own') RETURNING id`;
     [{ id: orgId }] = await mig`INSERT INTO organizations (name) VALUES (${"Org Comp " + tag}) RETURNING id`;
     await mig`INSERT INTO organization_members (organization_id, user_id, role, status) VALUES (${orgId}, ${userId}, 'owner', 'active')`;
     const r = await rsvc.createRaffle(db, userId, orgId, {
-      title: `Comprobantes ${tag}`, description: null, priceMinor: 1500, currency: "CLP", numberCount: 100, drawDate: null,
+      title: `Comprobantes ${tag}`, description: null, priceMinor: 1500, currency: "CLP", numberCount: 100,
+      drawDate: schedule.drawAt, salesClosesAt: schedule.salesClosesAt, drawAt: schedule.drawAt,
     });
     await rsvc.addPrize(db, userId, r.id, { title: "Premio", description: null });
     await rsvc.generateNumbers(db, userId, r.id);
@@ -211,7 +203,9 @@ describe.skipIf(!enabled)("Comprobante y verificacion (PostgreSQL real)", () => 
     await expect(svc.confirmSimulatedPurchase(db, r.token)).rejects.toMatchObject({ code: "state" });
     const [{ pending }] = await mig`SELECT count(*)::int pending FROM audit_events WHERE entity_id = ${r.reservation.orderId} AND action = 'demo.purchase_confirmed'`;
     expect(pending).toBe(0);
-    await svc.getReservation(db, r.token);
+    const view = await svc.getReservation(db, r.token);
+    expect(view?.status).toBe("expired");
+    await svc.expireCampaignReservations(db, raffleId);
     const [{ status }] = await mig`SELECT status FROM orders WHERE id = ${r.reservation.orderId}`;
     const [{ numberStatus }] = await mig`SELECT status AS "numberStatus" FROM raffle_numbers WHERE raffle_id = ${raffleId} AND number = '070'`;
     expect(status).toBe("expired");

@@ -1,7 +1,8 @@
 import { sql } from "drizzle-orm";
+import { UUID_RE } from "@/lib/action-helpers";
+import { formatFolio, participationLabel } from "@/lib/raffle-primitives";
 import { assertCan, type OrgRole } from "@/modules/organizations/permissions";
 import { getActiveRole } from "@/modules/organizations";
-import { formatFolio, participationLabel } from "@/modules/raffles/booklets";
 import { raffles } from "@/platform/db/schema";
 import type { Database } from "@/platform/db/types";
 import { ReceiptError, type ReceiptData } from "@/modules/receipts/service";
@@ -74,7 +75,7 @@ export const SALE_STATE_LABEL: Record<Exclude<SaleState, "all">, string> = {
 };
 
 async function authorizeSales(db: Database, userId: string, raffleId: string) {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raffleId))
+  if (!UUID_RE.test(raffleId))
     throw new SalesError("not_found", "No se encontró la rifa.");
   const [raffle] = await db.select().from(raffles).where(sql`${raffles.id} = ${raffleId}`).limit(1);
   if (!raffle) throw new SalesError("not_found", "No se encontró la rifa.");
@@ -168,6 +169,8 @@ function effectiveStateSql() {
     ELSE o."status"::text END`;
 }
 
+const escapeLike = (raw: string) => raw.replace(/[\\%_]/g, "\\$&");
+
 function salesRowsCtes(organizationId: string, raffleId: string, filters: SalesFilters, canSeeSellers: boolean) {
   const conditions = [sql`o."raffle_id" = ${raffleId}`, sql`o."organization_id" = ${organizationId}`];
   if (filters.folio !== null) conditions.push(sql`EXISTS (
@@ -176,10 +179,10 @@ function salesRowsCtes(organizationId: string, raffleId: string, filters: SalesF
     WHERE fi."order_id" = o."id" AND fi."raffle_id" = ${raffleId} AND fb."folio" = ${filters.folio})`);
   if (filters.number) conditions.push(sql`EXISTS (
     SELECT 1 FROM "order_items" ni JOIN "raffle_numbers" nn ON nn."id" = ni."raffle_number_id"
-    WHERE ni."order_id" = o."id" AND ni."raffle_id" = ${raffleId} AND nn."number" ILIKE ${`%${filters.number}%`})`);
+    WHERE ni."order_id" = o."id" AND ni."raffle_id" = ${raffleId} AND nn."number" ILIKE ${`%${escapeLike(filters.number)}%`} ESCAPE '\\')`);
   if (filters.seller) {
     if (!canSeeSellers) throw new Error("orders seller filter denied");
-    conditions.push(sql`s."display_name" ILIKE ${`%${filters.seller}%`}`);
+    conditions.push(sql`s."display_name" ILIKE ${`%${escapeLike(filters.seller)}%`} ESCAPE '\\'`);
   }
   if (filters.from) conditions.push(sql`o."created_at" >= (${filters.from}::date::timestamp AT TIME ZONE 'America/Santiago')`);
   if (filters.to) conditions.push(sql`o."created_at" < ((${filters.to}::date + 1)::timestamp AT TIME ZONE 'America/Santiago')`);
@@ -299,7 +302,7 @@ export interface SaleOperationDetail {
 
 export async function getSaleOperationDetail(db: Database, userId: string, raffleId: string, orderId: string): Promise<SaleOperationDetail> {
   const { raffle, role } = await authorizeSales(db, userId, raffleId);
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) throw new SalesError("not_found", "No se encontró la operación.");
+  if (!UUID_RE.test(orderId)) throw new SalesError("not_found", "No se encontró la operación.");
   const buyers = rolePermitted(role, "buyers:read");
   const sellersAllowed = rolePermitted(role, "sellers:read");
   const auditAllowed = rolePermitted(role, "audit:read");
@@ -370,6 +373,7 @@ export async function getSaleOperationDetail(db: Database, userId: string, raffl
 export async function getExistingSalesReceipt(db: Database, userId: string, raffleId: string, orderId: string): Promise<ReceiptData> {
   const { raffle, role } = await authorizeSales(db, userId, raffleId);
   assertCan(role, "buyers:read");
+  if (!UUID_RE.test(orderId)) throw new ReceiptError("not_found", "Comprobante no encontrado");
   const [order] = rowsOf<{
     id: string; status: "pending" | "cancelled" | "expired"; total_cents: number; currency: string; expires_at: Date | string;
     title: string; org_name: string; price_cents: number; receipt_issued_at: Date | string;

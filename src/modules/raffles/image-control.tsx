@@ -1,7 +1,8 @@
 "use client";
 
 import Image from "next/image";
-import { useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { removeImageAction, uploadImageAction } from "./actions";
 
 // Constantes duplicadas a propósito: este módulo es de cliente y no debe importar sharp.
@@ -28,10 +29,16 @@ export function ImageControl({
   label: string;
 }) {
   const kind = prizeId ? "prize" : "raffle";
+  const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, startTransition] = useTransition();
   const [working, setWorking] = useState<"upload" | "remove" | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
 
   function baseForm() {
     const fd = new FormData();
@@ -47,9 +54,16 @@ export function ImageControl({
     startTransition(async () => {
       try {
         const res = mode === "upload" ? await uploadImageAction({}, fd) : await removeImageAction({}, fd);
-        if (res.error) setFeedback({ kind: "error", text: res.error });
-        else setFeedback({ kind: "ok", text: res.ok ?? "Listo." });
+        if (res.error) {
+          setPreviewUrl(null);
+          setFeedback({ kind: "error", text: res.error });
+        } else {
+          setFeedback({ kind: "ok", text: res.ok ?? "Listo." });
+          if (mode === "remove") setPreviewUrl(null);
+          router.refresh();
+        }
       } catch {
+        setPreviewUrl(null);
         setFeedback({ kind: "error", text: "No se pudo completar la operación. Se conservó la imagen anterior. Inténtelo de nuevo." });
       } finally {
         setWorking(null);
@@ -70,6 +84,7 @@ export function ImageControl({
     } else {
       const fd = baseForm();
       fd.set("image", file);
+      setPreviewUrl(URL.createObjectURL(file));
       run("upload", fd);
     }
     input.value = ""; // permite volver a elegir el mismo archivo
@@ -78,7 +93,10 @@ export function ImageControl({
   return (
     <div className="space-y-2">
       <div className="relative aspect-video w-full max-w-xs overflow-hidden rounded-xl bg-sky-100">
-        {imageKey ? (
+        {/* unoptimized requerido: blob: no es optimizable y /api/imagenes/ exige cookies de sesión en borradores (/_next/image no las reenvía). */}
+        {previewUrl ? (
+          <Image src={previewUrl} alt={`Vista previa: ${label}`} fill unoptimized sizes="320px" className="object-cover" />
+        ) : imageKey ? (
           <Image src={`/api/imagenes/${imageKey}`} alt={label} fill unoptimized sizes="320px" className="object-cover" />
         ) : (
           <div className="flex h-full items-center justify-center text-sm text-muted">Sin imagen</div>

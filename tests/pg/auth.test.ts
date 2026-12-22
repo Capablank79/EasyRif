@@ -1,29 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { createMigratorSql, describePg, ensurePgProcessEnv } from "./harness";
 
 /*
  * Autenticación contra PostgreSQL real (easyrif_dev) usando la configuración de
- * Better Auth de la aplicación y el rol de aplicación. Se omite sin credenciales.
- * Los usuarios de prueba usan el dominio reservado .invalid y se eliminan al final.
+ * Better Auth de la aplicación y el rol de aplicación. Se omite sin credenciales
+ * (salvo REQUIRE_PG_TESTS=1). Los usuarios de prueba usan el dominio reservado .invalid.
  */
-let local: Record<string, string | undefined> = {};
-try {
-  local = parseEnv(
-    readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8").replace(/^\uFEFF/, ""),
-  );
-} catch {
-  /* sin .env.local */
-}
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const SECRET = process.env.BETTER_AUTH_SECRET ?? local.BETTER_AUTH_SECRET;
-const enabled = Boolean(APP && MIGRATOR && SECRET);
-
-describe.skipIf(!enabled)("Autenticación (PostgreSQL real)", () => {
+describePg("Autenticación (PostgreSQL real)", () => {
   const tag = randomUUID().slice(0, 8);
   const pwd = "Clave-de-prueba-" + tag;
   const emailA = `auth-a-${tag}@example.invalid`;
@@ -37,10 +22,10 @@ describe.skipIf(!enabled)("Autenticación (PostgreSQL real)", () => {
     (await mig`SELECT id FROM users WHERE email = ${email}`)[0]?.id as string | undefined;
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = APP;
-    process.env.BETTER_AUTH_SECRET = SECRET;
+    ensurePgProcessEnv();
     process.env.BETTER_AUTH_URL = "http://localhost:3000";
-    mig = postgres(MIGRATOR!, { max: 2, onnotice: () => {} });
+    mig = createMigratorSql(2);
+    await import("@/modules/auth");
     auth = (await import("@/platform/auth")).getAuth();
     db = (await import("@/platform/db/client")).getDb();
     orgs = await import("@/modules/organizations");
@@ -105,6 +90,46 @@ describe.skipIf(!enabled)("Autenticación (PostgreSQL real)", () => {
     expect(await auth.api.getSession({ headers })).toBeNull();
   });
 
+  it("recuperación de contraseña: token de un solo uso, cambia la contraseña y queda auditado", async () => {
+    const id = (await userId(emailA))!;
+    const newPwd = "Clave-nueva-de-prueba-" + tag;
+
+    await auth.api.requestPasswordReset({ body: { email: emailA } });
+    const [verification] = await mig`
+      SELECT identifier, expires_at FROM auth_verifications
+      WHERE identifier LIKE 'reset-password:%' AND value = ${id}
+      ORDER BY created_at DESC LIMIT 1
+    `;
+    expect(verification).toBeTruthy();
+    const token = (verification.identifier as string).replace("reset-password:", "");
+    expect(verification.expires_at.getTime()).toBeGreaterThan(Date.now());
+
+    // Un correo inexistente no revela nada y no falla.
+    await expect(
+      auth.api.requestPasswordReset({ body: { email: `no-existe-${tag}@example.invalid` } }),
+    ).resolves.toMatchObject({ status: true });
+
+    // Token inválido es rechazado.
+    await expect(
+      auth.api.resetPassword({ body: { newPassword: newPwd, token: "token-invalido" } }),
+    ).rejects.toThrow();
+
+    await auth.api.resetPassword({ body: { newPassword: newPwd, token } });
+
+    // La contraseña anterior ya no sirve; la nueva sí.
+    await expect(auth.api.signInEmail({ body: { email: emailA, password: pwd } })).rejects.toThrow();
+    const res = await auth.api.signInEmail({ body: { email: emailA, password: newPwd }, asResponse: true });
+    expect(res.status).toBe(200);
+
+    // El token ya fue consumido: no se puede reutilizar.
+    await expect(
+      auth.api.resetPassword({ body: { newPassword: "otra-clave-mas-larga-1", token } }),
+    ).rejects.toThrow();
+
+    const audit = await mig`SELECT action FROM audit_events WHERE actor_id = ${id} AND action LIKE 'auth.password_reset%' ORDER BY created_at`;
+    expect(audit.map((a) => a.action)).toEqual(["auth.password_reset_requested", "auth.password_reset_completed"]);
+  });
+
   it("aislamiento: un usuario no ve ni obtiene rol en organizaciones ajenas", async () => {
     await auth.api.signUpEmail({ body: { name: "Beto Prueba", email: emailB, password: pwd } });
     const a = (await userId(emailA))!;
@@ -126,4 +151,4 @@ describe.skipIf(!enabled)("Autenticación (PostgreSQL real)", () => {
     expect(results.every((r) => !r.created)).toBe(true);
     expect(await orgs.listUserOrganizations(db, a)).toHaveLength(1);
   });
-});
+}, { requireSecret: true });

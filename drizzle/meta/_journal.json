@@ -99,6 +99,27 @@
       "when": 1793400000000,
       "tag": "0013_fechas_individuales",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795530975304,
+      "tag": "0014_cuddly_virginia_dare",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797875543563,
+      "tag": "0015_fechas_todas_rifas",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797961943563,
+      "tag": "0016_integridad_e_indices",
+      "breakpoints": true
     }
   ]
 }

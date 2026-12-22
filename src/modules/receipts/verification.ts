@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { getReceiptVerificationSecret } from "@/lib/env";
 
 export const VERIFICATION_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -7,8 +8,8 @@ export const VERIFICATION_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
  * propio. Es determinista (descargas repetidas producen el mismo QR), no es derivable del token
  * de acceso/liberacion y no revela el id del pedido.
  */
-export function deriveVerificationCode(orderId: string, secret = process.env.BETTER_AUTH_SECRET): string {
-  if (!secret) throw new Error("BETTER_AUTH_SECRET no esta configurado");
+export function deriveVerificationCode(orderId: string, secret = getReceiptVerificationSecret()): string {
+  if (!secret) throw new Error("RECEIPT_VERIFICATION_SECRET no esta configurado");
   return createHmac("sha256", secret).update(`verificar:${orderId}`).digest("base64url");
 }
 

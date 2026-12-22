@@ -48,6 +48,49 @@ describe("migraciones", () => {
     ).map((r) => r.tablename);
     expect(declared).toEqual(actual);
   });
+
+  it("0016 crea las claves foráneas, índices y trigger de integridad", async () => {
+    const fks = (
+      await rows(
+        `SELECT conname FROM pg_constraint
+         WHERE contype = 'f'
+           AND conname IN (
+             'raffle_numbers_reservation_fk',
+             'booklet_assignments_assigned_by_fk',
+             'booklet_assignments_ended_by_fk',
+             'simulation_runs_created_by_fk'
+           )
+         ORDER BY 1`,
+      )
+    ).map((r) => r.conname);
+    expect(fks).toEqual([
+      "booklet_assignments_assigned_by_fk",
+      "booklet_assignments_ended_by_fk",
+      "raffle_numbers_reservation_fk",
+      "simulation_runs_created_by_fk",
+    ]);
+
+    const idxs = (
+      await rows(
+        `SELECT indexname FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND indexname IN ('auth_sessions_expires_idx', 'audit_events_org_entity_action_idx')
+         ORDER BY 1`,
+      )
+    ).map((r) => r.indexname);
+    expect(idxs).toEqual([
+      "audit_events_org_entity_action_idx",
+      "auth_sessions_expires_idx",
+    ]);
+
+    const trgs = (
+      await rows(
+        `SELECT tgname FROM pg_trigger
+         WHERE NOT tgisinternal AND tgname = 'order_items_guard_update'`,
+      )
+    ).map((r) => r.tgname);
+    expect(trgs).toEqual(["order_items_guard_update"]);
+  });
 });
 
 describe("postura de seguridad", () => {

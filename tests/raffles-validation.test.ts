@@ -43,6 +43,15 @@ describe("validateRaffleForm", () => {
       expect(r.values.drawAt?.toISOString()).toBe("2030-05-21T02:30:00.000Z");
     }
   });
+  it("aplica el mismo calendario automático a numeración individual y talonarios", () => {
+    const individual = validateRaffleForm({ ...base, numbering: "individual" });
+    const booklets = validateRaffleForm({ ...base, numbering: "booklets", bookletCount: "10", numbersPerBooklet: "10", firstFolio: "1" });
+    expect(individual.ok && booklets.ok).toBe(true);
+    if (individual.ok && booklets.ok) {
+      expect(booklets.values.salesClosesAt).toEqual(individual.values.salesClosesAt);
+      expect(booklets.values.drawAt).toEqual(individual.values.drawAt);
+    }
+  });
   it("valida título, cantidad, moneda y fecha", () => {
     const r = validateRaffleForm({ ...base, title: "  ", numberCount: "0", currency: "XXX", drawDate: "2030-02-31" }, 100);
     expect(r.ok).toBe(false);

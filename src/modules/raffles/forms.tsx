@@ -7,8 +7,10 @@ import { CREATE_STEPS, firstStepWithError, missingRequiredInStep, type CreateSte
 import { campaignScheduleForDate } from "./campaign";
 import {
   addPrizeAction,
+  cancelRaffleAction,
   createRaffleAction,
   deletePrizeAction,
+  deleteRaffleAction,
   generateNumbersAction,
   movePrizeAction,
   publishRaffleAction,
@@ -48,7 +50,6 @@ function Msg({ state }: { state: RaffleFormState }) {
     );
   return null;
 }
-
 function Field({
   label,
   name,
@@ -633,6 +634,89 @@ export function PublishForm({ raffleId, disabled }: { raffleId: string; disabled
       <Button type="submit" disabled={disabled || pending} className="w-full sm:w-auto">
         {pending ? "Publicando…" : "Publicar rifa"}
       </Button>
+    </form>
+  );
+}
+
+/**
+ * Cancela una rifa publicada: deja de aceptar reservas, pero no borra nada (pedidos y
+ * participantes quedan para que el organizador gestione reembolsos). Es irreversible hacia
+ * adelante (no hay "reactivar"), por eso pide confirmación, igual que publicar.
+ */
+export function CancelRaffleForm({ raffleId }: { raffleId: string }) {
+  const [state, action, pending] = useActionState<RaffleFormState, FormData>(cancelRaffleAction, {});
+  return (
+    <form
+      action={action}
+      onSubmit={(ev) => {
+        if (
+          !window.confirm(
+            "Al cancelar, la rifa deja de aceptar reservas y no se puede reactivar. Los pedidos y participantes se conservan para gestionar reembolsos. ¿Cancelar?",
+          )
+        )
+          ev.preventDefault();
+      }}
+      className="space-y-3"
+    >
+      <input type="hidden" name="raffleId" value={raffleId} />
+      <Msg state={state} />
+      <button
+        type="submit"
+        disabled={pending}
+        className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-5 py-2.5 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+      >
+        {pending ? "Cancelando…" : "Cancelar rifa"}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * Borrado irreversible de un borrador. En vez de un simple "¿confirmar?", pedimos escribir el
+ * nombre exacto de la rifa: es más didáctico (obliga a leer qué se va a eliminar) y mucho más
+ * difícil de disparar por error que un `window.confirm`.
+ */
+export function DeleteRaffleForm({
+  raffleId,
+  organizationId,
+  title,
+}: {
+  raffleId: string;
+  organizationId: string;
+  title: string;
+}) {
+  const [state, action, pending] = useActionState<RaffleFormState, FormData>(deleteRaffleAction, {});
+  const [confirmText, setConfirmText] = useState("");
+  const matches = confirmText.trim() === title.trim() && confirmText.trim().length > 0;
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="raffleId" value={raffleId} />
+      <input type="hidden" name="organizationId" value={organizationId} />
+      <Msg state={state} />
+      <p className="text-sm text-navy-900">
+        Se eliminan para siempre: la rifa, sus premios, imágenes y los números ya generados. No afecta a otras rifas.
+        {" "}Si tiene vendedores o responsables asignados, revócalos antes: no se puede eliminar mientras los tenga.
+      </p>
+      <Field
+        label={`Para confirmar, escribe el nombre exacto: "${title}"`}
+        name="confirm-delete"
+        hint="Debe coincidir exactamente, incluidas mayúsculas y espacios."
+      >
+        <input
+          id="confirm-delete"
+          value={confirmText}
+          onChange={(ev) => setConfirmText(ev.target.value)}
+          autoComplete="off"
+          className={inputCls}
+        />
+      </Field>
+      <button
+        type="submit"
+        disabled={!matches || pending}
+        className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-red-300 bg-red-50 px-5 py-2.5 text-sm font-semibold text-red-900 transition-colors hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+      >
+        {pending ? "Eliminando…" : "Eliminar rifa definitivamente"}
+      </button>
     </form>
   );
 }

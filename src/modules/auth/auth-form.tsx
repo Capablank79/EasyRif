@@ -7,10 +7,11 @@ import { Card } from "@/components/ui/card";
 import { loginAction, registerAction, type FormState } from "./actions";
 import { MIN_PASSWORD_LENGTH } from "./validation";
 
-const input =
+export const fieldInputClass =
   "mt-1 block min-h-11 w-full rounded-xl border border-line bg-white px-3 text-base text-navy-950 focus:border-navy-700 focus:outline-2 focus:outline-offset-2 focus:outline-navy-700";
+const input = fieldInputClass;
 
-function Field({
+export function Field({
   label,
   name,
   type,
@@ -97,9 +98,10 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
         </Link>
       </p>
       {!isRegister && (
-        <p className="mt-2 text-xs text-navy-700">
-          La recuperación de contraseña estará disponible cuando se configure un
-          proveedor de correo.
+        <p className="mt-2 text-sm text-navy-700">
+          <Link href="/recuperar-contrasena" className="font-semibold text-navy-900 underline">
+            ¿Olvidaste tu contraseña?
+          </Link>
         </p>
       )}
     </Card>

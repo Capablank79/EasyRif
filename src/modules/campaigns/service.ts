@@ -1,8 +1,9 @@
 import { createHmac } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
+import { getAppTimeZone, getSellerTokenSecret } from "@/lib/env";
+import { campaignScheduleForDate, computeCampaignState, utcToZonedInput, type CampaignState } from "@/lib/raffle-primitives";
+import { hashValue, TOKEN_RE } from "@/lib/tokens";
 import { getActiveRole, assertCan, type OrgAction } from "@/modules/organizations";
-import { campaignScheduleForDate, computeCampaignState, getAppTimeZone, utcToZonedInput, type CampaignState } from "@/modules/raffles/campaign";
-import { hashValue, TOKEN_RE } from "@/modules/reservations/service";
 import { recordAuditEvent } from "@/platform/audit";
 import { raffles, sellers } from "@/platform/db/schema";
 import type { Database } from "@/platform/db/types";
@@ -30,8 +31,8 @@ export const MAX_SELLERS_PER_RAFFLE = 500;
  * El enlace del responsable se deriva del identificador y del secreto del servidor, de modo que el
  * administrador puede volver a copiarlo sin guardar el token (solo se guarda su hash).
  */
-export function deriveSellerToken(sellerId: string, secret = process.env.BETTER_AUTH_SECRET): string {
-  if (!secret) throw new Error("BETTER_AUTH_SECRET no esta configurado");
+export function deriveSellerToken(sellerId: string, secret = getSellerTokenSecret()): string {
+  if (!secret) throw new Error("SELLER_TOKEN_SECRET no esta configurado");
   return createHmac("sha256", secret).update(`responsable:${sellerId}`).digest("base64url");
 }
 

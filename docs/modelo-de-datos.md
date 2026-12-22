@@ -44,6 +44,12 @@ deshabilitar triggers: usar un rol de aplicación sin ese privilegio).
 
 Trigger `raffles_guard_publication` (BEFORE UPDATE en `raffles`, 30 triggers en total): tras salir de `draft` son inmutables `slug`, `number_count`, `price_cents` y `currency`, y no se vuelve a `draft`; `draft → published` exige precio > 0, al menos un premio y exactamente `number_count` filas en `raffle_numbers`. Es defensa en profundidad: las reglas también se validan en `modules/raffles/service.ts`. `organizations → raffles` es RESTRICT: al limpiar datos de prueba se borran antes las rifas.
 
+Eliminar una rifa (`raffle:delete`, admin/propietario) se permite en cualquier estado, pero el servicio lo bloquea si **alguna vez tuvo pedidos o reservas** (`orders`, incluida demostración): esa es la señal de que hay algo que proteger, no el estado de la rifa. Los hijos de `raffles` son `ON DELETE CASCADE` (premios, números, talonarios, productos digitales) salvo `sellers` y `orders`, que son `ON DELETE RESTRICT` a propósito: si hay vendedores/responsables asignados, el servicio lo detecta antes y devuelve un mensaje claro en vez de un error de FK; si hay pedidos, el servicio los cuenta primero y rechaza el borrado con el mismo criterio (defensa en profundidad: aunque el conteo fallara, la restricción de la base de datos igual lo impediría). Las imágenes (archivo en el almacenamiento, no en la base de datos) se borran después de confirmar la transacción.
+
+### Cancelar una rifa publicada (migración 0014)
+
+`raffle_status` suma el valor `cancelled` (antes: `draft`, `published`, `closed`, `drawn`). Cancelar (`raffle:cancel`, admin/propietario, solo desde `published`) es la vía para retirar una rifa que ya no se va a completar —por ejemplo, pasó la fecha del sorteo sin vender todo— **cuando sí tiene pedidos o participantes**: a diferencia de eliminar, no borra ninguna fila. Solo cambia `raffles.status`; `orders`, `order_items`, `order_item_participants` y `raffle_numbers` quedan intactos, visibles en `/panel/rifas/<id>/ventas`, para que el organizador gestione los reembolsos. Al dejar de ser `published`, `getPublicRaffle` ya no la expone (mismo filtro que `closed`/`drawn`) y las reservas nuevas quedan bloqueadas. Es irreversible hacia adelante: no existe transición de vuelta a `published`.
+
 ## Reservas de demostración e imágenes (BUILD-006, migraciones 0005 y 0006)
 
 Sin tablas ni triggers nuevos (se mantienen 19 tablas y 30 triggers). Se reutiliza `orders`:
@@ -96,5 +102,18 @@ Sin tablas nuevas (19 tablas, **31 triggers**). Cambios sobre `orders`:
 - Algoritmo: peso del folio = participaciones elegibles restantes; número uniforme dentro del folio; la participación ganadora se excluye, el folio sigue; una persona puede ganar varios premios con números distintos. Equidad: 1/N por participación.
 - Límites: 50 premios, 1000 talonarios, 9999 números por talonario, 200 ejecuciones por rifa, 100.000 participaciones sintéticas.
 - Limitaciones: el modo individual solo se simula con datos sintéticos; los digests no prueban aleatoriedad; el sorteo oficial permanece bloqueado.
+
+## BUILD-010 y programación de fechas (migraciones 0011–0015)
+
+- **Migración `0011_seller_contacts_import.sql`:** añade `email` y `phone` opcionales a `sellers` con restricciones de formato (`sellers_email_format`, `sellers_phone_format`) e índice único parcial `sellers_raffle_email_uq` por `(raffle_id, email)` para soportar la importación masiva desde Excel `.xlsx`.
+- **Migración `0012_simulated_number_status.sql`:** incorpora el valor `simulated_sold` al enum `number_status` para diferenciar compras/pagos DEMO simulados de las ventas reales (`sold`).
+- **Migraciones `0013_fechas_individuales.sql` y `0015_fechas_todas_rifas.sql`:** actualizan `raffles_guard_dates()` para exigir `sales_closes_at` futuro y `draw_at` posterior al publicar en **todas** las modalidades (individual y talonarios), manteniendo la regla de que el cierre solo puede extenderse una vez publicada la rifa.
+- **Migración `0014_cuddly_virginia_dare.sql`:** añade el estado `cancelled` al enum `raffle_status` (ver sección «Cancelar una rifa publicada»).
+
+## Integridad referencial e índices (Fase 3, migración 0016)
+
+- **Claves foráneas añadidas:** `raffle_numbers.reservation_id -> orders.id`, `booklet_assignments.assigned_by -> users.id`, `booklet_assignments.ended_by -> users.id` y `simulation_runs.created_by -> users.id`.
+- **Trigger en `order_items`:** `BEFORE UPDATE` protegiendo `holds_number`, `order_id` y `raffle_number_id` frente a modificaciones directas inconsistentes.
+- **Índices añadidos:** índice en `auth_sessions.expires_at` para limpieza/consulta de sesiones expiradas e índice compuesto en `audit_events (organization_id, entity_type, entity_id, action)` para consultas de trazabilidad por entidad.
 
 `npm test`: invariantes y migraciones sobre PGlite (PostgreSQL embebido). Además se ejecutan contra PostgreSQL 18.6 real (`tests/pg/*`, ver README): restricciones, permisos del rol de aplicación, concurrencia y autenticación.

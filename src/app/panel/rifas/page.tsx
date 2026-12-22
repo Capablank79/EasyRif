@@ -13,8 +13,8 @@ import { getDb } from "@/platform/db/client";
 export const metadata: Metadata = { title: "Mis rifas" };
 export const dynamic = "force-dynamic";
 
-export default async function RifasPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
-  const { org } = await searchParams;
+export default async function RifasPage({ searchParams }: { searchParams: Promise<{ org?: string; eliminada?: string }> }) {
+  const { org, eliminada } = await searchParams;
   const { user, organizations, active } = await requireOrganizationContext(typeof org === "string" ? org : undefined);
   const list = await listRaffles(getDb(), user.id, active.id);
   const canCreate = can(active.role, "raffle:edit_draft");
@@ -33,6 +33,11 @@ export default async function RifasPage({ searchParams }: { searchParams: Promis
       </section>
       <Container className="space-y-6 py-6">
         <PanelNav active="rifas" orgId={active.id} />
+        {eliminada && (
+          <p role="status" className="rounded-xl bg-sky-50 p-3 text-sm text-navy-900">
+            La rifa «{eliminada}» fue eliminada.
+          </p>
+        )}
         {organizations.length > 1 && (
           <nav aria-label="Organizaciones" className="flex flex-wrap gap-2">
             {organizations.map((o) => (

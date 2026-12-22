@@ -5,7 +5,7 @@ import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ImageError, MAX_IMAGE_BYTES, processImageUpload, sniffImageType } from "@/modules/storage/image";
 import { LocalDiskStorage, newStorageKey } from "@/modules/storage/provider";
-import { deriveAccessToken, getReservationConfig, validateBuyer } from "@/modules/reservations/service";
+import { generateAccessToken, getReservationConfig, TOKEN_RE, validateBuyer } from "@/modules/reservations/service";
 import { rateLimit } from "@/modules/reservations/rate-limit";
 
 const solid = (w: number, h: number, fmt: "jpeg" | "png" | "webp" = "png") =>
@@ -92,12 +92,12 @@ describe("reservas: utilidades puras", () => {
     });
   });
 
-  it("token derivado: estable, opaco y dependiente del secreto", () => {
-    const k = "abcdefghijklmnop1234";
-    expect(deriveAccessToken(k, "s1")).toBe(deriveAccessToken(k, "s1"));
-    expect(deriveAccessToken(k, "s1")).not.toBe(deriveAccessToken(k, "s2"));
-    expect(deriveAccessToken(k, "s1")).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(() => deriveAccessToken(k, "")).toThrow();
+  it("token de acceso: aleatorio, opaco y de 43 caracteres base64url", () => {
+    const t1 = generateAccessToken();
+    const t2 = generateAccessToken();
+    expect(t1).toMatch(TOKEN_RE);
+    expect(t2).toMatch(TOKEN_RE);
+    expect(t1).not.toBe(t2);
   });
 
   it("valida datos minimos del comprador", () => {

@@ -1,7 +1,8 @@
-import { createHash, createHmac } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
+import { participationLabel } from "@/lib/raffle-primitives";
+import { hashValue, TOKEN_RE } from "@/lib/tokens";
 import type { Database } from "@/platform/db/types";
-import { participationLabel } from "@/modules/raffles/booklets";
 import { recordAuditEvent } from "@/platform/audit";
 import { validateParticipant, type ParticipantInput, type ParticipantValue } from "./participants";
 
@@ -50,15 +51,13 @@ export function getReservationConfig(
 
 export const REQUEST_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
-export const hashValue = (v: string) => createHash("sha256").update(v).digest("hex");
+export { hashValue, TOKEN_RE };
 
-/** El token de acceso se deriva de la clave de idempotencia: un reintento recupera el mismo token. */
-export function deriveAccessToken(requestKey: string, secret = process.env.BETTER_AUTH_SECRET): string {
-  if (!secret) throw new Error("BETTER_AUTH_SECRET no esta configurado");
-  return createHmac("sha256", secret).update(`reserva:${requestKey}`).digest("base64url");
+/** Token opaco aleatorio de 256 bits (43 caracteres base64url). */
+export function generateAccessToken(): string {
+  return randomBytes(32).toString("base64url");
 }
 
-export const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
 export interface BuyerInput {
   name: string;
@@ -130,12 +129,14 @@ async function loadView(tx: Database, orderId: string): Promise<ReservationView>
   const [o] = rowsOf<{
     id: string; status: ReservationView["status"]; total_cents: number; currency: string;
     expires_at: Date | string; title: string; slug: string; seller_id: string | null;
-    price_cents: number; raffle_status: string; sales_open: boolean; simulation_confirmed_at: Date | string | null; simulation_paid_at: Date | string | null;
+    price_cents: number; raffle_status: string; sales_open: boolean; past: boolean;
+    simulation_confirmed_at: Date | string | null; simulation_paid_at: Date | string | null;
   }>(
     await tx.execute(sql`
       SELECT o."id", o."status", o."total_cents", o."currency", o."expires_at", o."seller_id",
         r."title", r."slug", r."price_cents", r."status" AS raffle_status,
         (r."sales_closes_at" IS NULL OR clock_timestamp() < r."sales_closes_at") AS sales_open,
+        (o."expires_at" <= clock_timestamp()) AS past,
         (SELECT ae."created_at" FROM "audit_events" ae WHERE ae."organization_id" = o."organization_id"
           AND ae."entity_type" = 'demo_purchase' AND ae."entity_id" = o."id" AND ae."action" = 'demo.purchase_confirmed'
           ORDER BY ae."created_at" LIMIT 1) AS simulation_confirmed_at,
@@ -152,9 +153,11 @@ async function loadView(tx: Database, orderId: string): Promise<ReservationView>
       LEFT JOIN "order_item_participants" p ON p."order_item_id" = i."id" AND p."order_id" = i."order_id"
       WHERE i."order_id" = ${orderId} ORDER BY n."number"`),
   );
+  const effectiveStatus: ReservationView["status"] =
+    o.status === "pending" && !o.simulation_confirmed_at && (o.past || !o.sales_open) ? "expired" : o.status;
   return {
     orderId: o.id,
-    status: o.status,
+    status: effectiveStatus,
     numbers: nums.map((n) => n.number),
     labels: nums.map((n) => participationLabel(n.number, n.local_number !== null)),
     participants: nums.flatMap((n) => n.participant_name ? [{ label: participationLabel(n.number, n.local_number !== null), name: n.participant_name }] : []),
@@ -165,7 +168,7 @@ async function loadView(tx: Database, orderId: string): Promise<ReservationView>
     raffleTitle: o.title,
     raffleSlug: o.slug,
     isDemo: true,
-    canConfirmSimulation: o.status === "pending" && o.raffle_status === "published" && o.sales_open,
+    canConfirmSimulation: effectiveStatus === "pending" && o.raffle_status === "published" && o.sales_open,
     simulationConfirmedAt: o.simulation_confirmed_at ? new Date(o.simulation_confirmed_at) : null,
     simulationPaidAt: o.simulation_paid_at ? new Date(o.simulation_paid_at) : null,
   };
@@ -192,8 +195,9 @@ export async function reserveNumbers(
   db: Database,
   input: ReserveInput,
   config: ReservationConfig = getReservationConfig(),
-  secret?: string,
-): Promise<{ token: string; reservation: ReservationView; replay: boolean }> {
+  _secret?: string,
+): Promise<{ token: string; reservation: ReservationView; replay: false } | { token: null; reservation: ReservationView; replay: true }> {
+  void _secret;
   if (!REQUEST_KEY_RE.test(input.requestKey)) throw new ReservationError("invalid", "Solicitud invalida.");
   const buyer = validateBuyer(input.buyer);
   if (!buyer.ok) throw new ReservationError("invalid", buyer.error);
@@ -204,8 +208,6 @@ export async function reserveNumbers(
     throw new ReservationError("limit", `Puede reservar como maximo ${config.maxSelection} numeros a la vez.`);
   numbers.sort();
 
-  const token = deriveAccessToken(input.requestKey, secret);
-  const tokenHash = hashValue(token);
   const keyHash = hashValue(input.requestKey);
 
   return db.transaction(async (rawTx) => {
@@ -232,7 +234,7 @@ export async function reserveNumbers(
       const view = await loadView(tx, prior.id);
       if (view.numbers.join(",") !== numbers.join(","))
         throw new ReservationError("conflict", "Esta solicitud ya se uso con otra seleccion.");
-      return { token, reservation: view, replay: true };
+      return { token: null, reservation: view, replay: true };
     }
 
     // Cada número debe conservar el vínculo con su participante, también en rifas individuales.
@@ -298,6 +300,8 @@ export async function reserveNumbers(
         VALUES (${raffle.organization_id}, ${buyer.value.name}, ${buyer.value.email}, ${buyer.value.phone})
         RETURNING "id"`),
     );
+    const token = generateAccessToken();
+    const tokenHash = hashValue(token);
     const total = Number(raffle.price_cents) * numbers.length;
     const [order] = rowsOf<{ id: string; expires_at: Date }>(
       await tx.execute(sql`
@@ -332,19 +336,15 @@ export async function reserveNumbers(
   });
 }
 
-/** Consulta por token opaco. Un token desconocido responde igual que uno inexistente. */
+/** Consulta por token opaco (solo lectura; calcula expiración al vuelo). Un token desconocido responde igual que uno inexistente. */
 export async function getReservation(db: Database, token: string): Promise<ReservationView | null> {
   if (!TOKEN_RE.test(token)) return null;
   const hash = hashValue(token);
-  return db.transaction(async (rawTx) => {
-    const tx = asDb(rawTx);
-    const [o] = rowsOf<{ id: string; raffle_id: string }>(
-      await tx.execute(sql`SELECT "id", "raffle_id" FROM "orders" WHERE "access_token_hash" = ${hash} AND "is_demo"`),
-    );
-    if (!o) return null;
-    await expireStale(tx, o.raffle_id);
-    return loadView(tx, o.id);
-  });
+  const [o] = rowsOf<{ id: string }>(
+    await db.execute(sql`SELECT "id" FROM "orders" WHERE "access_token_hash" = ${hash} AND "is_demo"`),
+  );
+  if (!o) return null;
+  return loadView(db, o.id);
 }
 
 /**
@@ -388,23 +388,28 @@ export async function confirmSimulatedPurchase(
     }
 
     await expireStale(tx, raffle.id);
-    const [order] = rowsOf<{ id: string; seller_id: string | null; status: string; expires_at: Date | string; total_cents: number; currency: string }>(
+    const [order] = rowsOf<{
+      id: string; seller_id: string | null; status: string; expires_at: Date | string;
+      total_cents: number; currency: string; is_expired: boolean;
+    }>(
       await tx.execute(sql`
-        SELECT "id", "seller_id", "status", "expires_at", "total_cents", "currency"
+        SELECT "id", "seller_id", "status", "expires_at", "total_cents", "currency",
+          ("expires_at" <= clock_timestamp()) AS is_expired
         FROM "orders" WHERE "id" = ${initial.id} AND "organization_id" = ${initial.organization_id}
           AND "is_demo" AND "access_token_hash" = ${accessHash} FOR UPDATE`),
     );
-    if (!order || order.status !== "pending" || new Date(order.expires_at).getTime() <= Date.now()) {
+    if (!order || order.status !== "pending" || order.is_expired) {
       throw new ReservationError("state", "La reserva ya no está activa; no se registró ninguna simulación.");
     }
     const items = rowsOf<{
       order_item_id: string; raffle_number_id: string; number: string; booklet_id: string | null;
       folio: number | null; seller_id: string | null; participant_id: string | null; reservation_id: string | null;
-      status: string; reserved_until: Date | string | null;
+      status: string; reserved_until: Date | string | null; is_expired: boolean;
     }>(
       await tx.execute(sql`
         SELECT oi."id" AS order_item_id, n."id" AS raffle_number_id, n."number", bk."id" AS booklet_id,
-          bk."folio", a."seller_id", p."id" AS participant_id, n."reservation_id", n."status", n."reserved_until"
+          bk."folio", a."seller_id", p."id" AS participant_id, n."reservation_id", n."status", n."reserved_until",
+          (n."reserved_until" IS NULL OR n."reserved_until" <= clock_timestamp()) AS is_expired
         FROM "order_items" oi
         JOIN "raffle_numbers" n ON n."id" = oi."raffle_number_id" AND n."raffle_id" = oi."raffle_id" AND n."organization_id" = oi."organization_id"
         LEFT JOIN "booklets" bk ON bk."id" = n."booklet_id" AND bk."raffle_id" = oi."raffle_id" AND bk."organization_id" = oi."organization_id"
@@ -415,7 +420,7 @@ export async function confirmSimulatedPurchase(
     );
     if (items.length === 0 || items.some((i) =>
       !i.participant_id || i.status !== "reserved" || i.reservation_id !== order.id || !i.reserved_until ||
-      new Date(i.reserved_until).getTime() <= Date.now() ||
+      i.is_expired ||
       (raffle.numbering_mode === "booklets" ? !i.booklet_id || i.folio === null : i.booklet_id !== null || i.folio !== null) ||
       (order.seller_id !== null && i.seller_id !== order.seller_id)
     )) {
@@ -537,18 +542,20 @@ export interface RaffleCounts {
   total: number;
 }
 
-/** Contadores reales: una reserva vencida cuenta como disponible. */
+/** Contadores reales: una reserva vencida (o con campaña cerrada) cuenta como disponible al vuelo. */
 export async function getPublicCounts(db: Database, raffleId: string, folio?: number | null): Promise<RaffleCounts> {
-  const folioCond = folio ? sql` AND "booklet_id" IN (SELECT "id" FROM "booklets" WHERE "raffle_id" = ${raffleId} AND "folio" = ${folio})` : sql``;
+  const folioCond = folio ? sql` AND n."booklet_id" IN (SELECT "id" FROM "booklets" WHERE "raffle_id" = ${raffleId} AND "folio" = ${folio})` : sql``;
   const [c] = rowsOf<{ available: string; reserved: string; sold: string; simulated_sold: string; total: string }>(
     await db.execute(sql`
       SELECT
-        count(*) FILTER (WHERE "status" = 'available' OR ("status" = 'reserved' AND "reserved_until" <= now())) AS available,
-        count(*) FILTER (WHERE "status" = 'reserved' AND "reserved_until" > now()) AS reserved,
-        count(*) FILTER (WHERE "status" = 'sold') AS sold,
-        count(*) FILTER (WHERE "status" = 'simulated_sold') AS simulated_sold,
+        count(*) FILTER (WHERE n."status" = 'available' OR (n."status" = 'reserved' AND (n."reserved_until" <= clock_timestamp() OR (r."sales_closes_at" IS NOT NULL AND clock_timestamp() >= r."sales_closes_at")))) AS available,
+        count(*) FILTER (WHERE n."status" = 'reserved' AND n."reserved_until" > clock_timestamp() AND (r."sales_closes_at" IS NULL OR clock_timestamp() < r."sales_closes_at")) AS reserved,
+        count(*) FILTER (WHERE n."status" = 'sold') AS sold,
+        count(*) FILTER (WHERE n."status" = 'simulated_sold') AS simulated_sold,
         count(*) AS total
-      FROM "raffle_numbers" WHERE "raffle_id" = ${raffleId}${folioCond}`),
+      FROM "raffle_numbers" n
+      JOIN "raffles" r ON r."id" = n."raffle_id"
+      WHERE n."raffle_id" = ${raffleId}${folioCond}`),
   );
   return { available: +c.available, reserved: +c.reserved, sold: +c.sold, simulatedSold: +c.simulated_sold, total: +c.total };
 }
@@ -562,17 +569,19 @@ export interface BookletSummary {
   simulatedSold: number;
 }
 
-/** Disponibilidad efectiva por talonario (una reserva vencida cuenta como disponible). */
+/** Disponibilidad efectiva por talonario (una reserva vencida cuenta como disponible al vuelo). */
 export async function listBookletSummaries(db: Database, raffleId: string): Promise<BookletSummary[]> {
   const rows = rowsOf<{ folio: number; total: string; available: string; reserved: string; sold: string; simulated_sold: string }>(
     await db.execute(sql`
       SELECT b."folio",
         count(n.*) AS total,
-        count(n.*) FILTER (WHERE n."status" = 'available' OR (n."status" = 'reserved' AND n."reserved_until" <= now())) AS available,
-        count(n.*) FILTER (WHERE n."status" = 'reserved' AND n."reserved_until" > now()) AS reserved,
+        count(n.*) FILTER (WHERE n."status" = 'available' OR (n."status" = 'reserved' AND (n."reserved_until" <= clock_timestamp() OR (r."sales_closes_at" IS NOT NULL AND clock_timestamp() >= r."sales_closes_at")))) AS available,
+        count(n.*) FILTER (WHERE n."status" = 'reserved' AND n."reserved_until" > clock_timestamp() AND (r."sales_closes_at" IS NULL OR clock_timestamp() < r."sales_closes_at")) AS reserved,
         count(n.*) FILTER (WHERE n."status" = 'sold') AS sold,
         count(n.*) FILTER (WHERE n."status" = 'simulated_sold') AS simulated_sold
-      FROM "booklets" b LEFT JOIN "raffle_numbers" n ON n."booklet_id" = b."id"
+      FROM "booklets" b
+      JOIN "raffles" r ON r."id" = b."raffle_id"
+      LEFT JOIN "raffle_numbers" n ON n."booklet_id" = b."id"
       WHERE b."raffle_id" = ${raffleId}
       GROUP BY b."folio" ORDER BY b."folio"`),
   );
@@ -595,7 +604,7 @@ export async function listPublicNumbers(
   const pageSize = Math.min(Math.max(Math.trunc(opts.pageSize ?? 100) || 100, 1), 200);
   const page = Math.max(Math.trunc(opts.page ?? 1) || 1, 1);
   const q = (opts.q ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
-  const eff = sql`CASE WHEN n."status" = 'reserved' AND n."reserved_until" <= now() THEN 'available' ELSE n."status"::text END`;
+  const eff = sql`CASE WHEN n."status" = 'reserved' AND (n."reserved_until" <= clock_timestamp() OR (r."sales_closes_at" IS NOT NULL AND clock_timestamp() >= r."sales_closes_at")) THEN 'available' ELSE n."status"::text END`;
   const conds = [sql`n."raffle_id" = ${raffleId}`];
   if (q) {
     // En talonarios, un número solo coincide con el número interno (la clave empieza por "T").
@@ -604,7 +613,7 @@ export async function listPublicNumbers(
   if (opts.folio) conds.push(sql`b."folio" = ${opts.folio}`);
   if (opts.filter && opts.filter !== "all") conds.push(sql`(${eff}) = ${opts.filter}`);
   const where = sql.join(conds, sql` AND `);
-  const from = sql`"raffle_numbers" n LEFT JOIN "booklets" b ON b."id" = n."booklet_id"`;
+  const from = sql`"raffle_numbers" n JOIN "raffles" r ON r."id" = n."raffle_id" LEFT JOIN "booklets" b ON b."id" = n."booklet_id"`;
   const [t] = rowsOf<{ n: string }>(await db.execute(sql`SELECT count(*) AS n FROM ${from} WHERE ${where}`));
   const items = rowsOf<{ number: string; folio: number | null; local_number: number | null; st: "available" | "reserved" | "simulated_sold" | "sold" }>(
     await db.execute(sql`

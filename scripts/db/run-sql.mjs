@@ -1,18 +1,34 @@
 // Ejecuta un archivo SQL con el rol de migraciones (DATABASE_URL_MIGRATOR). No imprime credenciales.
-// Uso: node --env-file-if-exists=.env.local scripts/db/run-sql.mjs scripts/db/02-permisos-app.sql
-import { readFileSync } from "node:fs";
+// Uso: node --env-file-if-exists=.env.local scripts/db/run-sql.mjs [--no-tx] <archivo.sql>
+import { existsSync, readFileSync } from "node:fs";
 import postgres from "postgres";
 
-const file = process.argv[2];
+const args = process.argv.slice(2);
+const noTx = args.includes("--no-tx");
+const file = args.find((arg) => !arg.startsWith("--"));
 const url = process.env.DATABASE_URL_MIGRATOR;
+
 if (!file || !url) {
-  console.error("Uso: run-sql.mjs <archivo.sql>; requiere DATABASE_URL_MIGRATOR.");
+  console.error("Uso: run-sql.mjs [--no-tx] <archivo.sql>; requiere DATABASE_URL_MIGRATOR.");
   process.exit(2);
 }
+
+if (!existsSync(file)) {
+  console.error(`ERROR: Archivo SQL no encontrado: ${file}`);
+  process.exit(2);
+}
+
+const sqlText = readFileSync(file, "utf8");
 const sql = postgres(url, { max: 1, onnotice: () => {} });
 try {
-  await sql.unsafe(readFileSync(file, "utf8"));
-  console.log(`OK: ${file}`);
+  if (noTx) {
+    await sql.unsafe(sqlText);
+  } else {
+    await sql.begin(async (tx) => {
+      await tx.unsafe(sqlText);
+    });
+  }
+  console.log(`OK: ${file}${noTx ? " (--no-tx)" : ""}`);
 } catch (e) {
   console.error(`ERROR: ${e.message}`);
   process.exitCode = 1;

@@ -6,6 +6,7 @@ import { ButtonLink } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Container } from "@/components/ui/container";
 import { PanelNav } from "@/components/layout/panel-nav";
+import { RaffleSubnav } from "../raffle-subnav";
 import { requireUser } from "@/modules/auth/session";
 import { AuthorizationError } from "@/modules/organizations/permissions";
 import { formatMoney, formatZoned, getAppTimeZone, UUID_RE } from "@/modules/raffles";
@@ -60,7 +61,8 @@ export default async function SalesPage({ params, searchParams }: {
     </Container></section>
     <Container className="space-y-5 py-6">
       <PanelNav active="rifas" orgId={data.raffle.organizationId} />
-      <ButtonLink href={`/panel/rifas/${id}`} variant="ghost" className="w-full sm:w-auto">← Volver a la rifa</ButtonLink>
+      <RaffleSubnav raffleId={id} orgId={data.raffle.organizationId} active="ventas" isBooklets={isBooklets} />
+      <ButtonLink href={`/panel/rifas/${id}?org=${data.raffle.organizationId}`} variant="ghost" className="w-full sm:w-auto">← Volver a la rifa</ButtonLink>
 
       <section aria-label="Indicadores de ventas" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
         <Metric label="Números vendidos" value={String(data.metrics.soldDemoNumbers + data.metrics.soldRealNumbers)} detail={`${data.metrics.soldDemoNumbers} DEMO · ${data.metrics.soldRealNumbers} reales`} />
@@ -107,7 +109,7 @@ export default async function SalesPage({ params, searchParams }: {
             </tr></thead>
             <tbody>
               {data.operations.map((op) => <tr key={op.id} className="border-t border-line align-top">
-                <td className="p-3"><Link href={`/panel/rifas/${id}/ventas/${op.id}`} className="font-semibold text-navy-900 underline underline-offset-2">{formatZoned(op.createdAt, tz)}</Link><span className={`mt-1 block text-xs font-semibold ${op.isDemo ? "text-violet-800" : "text-emerald-800"}`}>{op.isDemo ? "DEMO" : "Real"}</span></td>
+                <td className="p-3"><Link href={`/panel/rifas/${id}/ventas/${op.id}?org=${data.raffle.organizationId}`} className="font-semibold text-navy-900 underline underline-offset-2">{formatZoned(op.createdAt, tz)}</Link><span className={`mt-1 block text-xs font-semibold ${op.isDemo ? "text-violet-800" : "text-emerald-800"}`}>{op.isDemo ? "DEMO" : "Real"}</span></td>
                 {isBooklets && <td className="p-3">{op.folios.length ? op.folios.join(", ") : "—"}</td>}
                 <td className="max-w-64 whitespace-normal p-3">{op.numbers.length ? op.numbers.join(", ") : "—"}</td>
                 {isBooklets && <td className="p-3">{op.responsible ?? "—"}</td>}<td className="p-3">{op.quantity}</td>

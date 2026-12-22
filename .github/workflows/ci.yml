@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgres://easyrif_app:easyrif_app_ci_pw@127.0.0.1:5432/easyrif_dev
+      DATABASE_URL_MIGRATOR: postgres://easyrif_migrator:easyrif_mig_ci_pw@127.0.0.1:5432/easyrif_dev
+      BETTER_AUTH_SECRET: ci-only-secret-0123456789abcdef0123456789abcdef
+      BETTER_AUTH_URL: http://127.0.0.1:3000
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+      REQUIRE_PG_TESTS: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Initialize PostgreSQL roles and database
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+          PGPASSWORD=postgres_ci_password psql -h 127.0.0.1 -p 5432 -U postgres -d postgres \
+            -v migrator_pw="easyrif_mig_ci_pw" \
+            -v app_pw="easyrif_app_ci_pw" \
+            -f scripts/db/01-crear-roles-y-base.sql
+
+      - name: Run database migrations and app permissions
+        run: |
+          npm run db:migrate
+          npm run db:permisos
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build

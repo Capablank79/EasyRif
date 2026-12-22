@@ -6,9 +6,9 @@ import { Card } from "@/components/ui/card";
 import { Container } from "@/components/ui/container";
 import { PanelNav } from "@/components/layout/panel-nav";
 import { requireOrganizationContext } from "@/modules/auth/session";
-import { getOrganizationStats } from "@/modules/organizations/stats";
+import { getOrganizationStats } from "@/modules/organizations";
 import { can } from "@/modules/organizations/permissions";
-import { getDb } from "@/platform/db/client";
+
 
 export const metadata: Metadata = { title: "Mi panel" };
 export const dynamic = "force-dynamic";
@@ -29,7 +29,7 @@ export default async function PanelPage({
   const { user, organizations, active } = await requireOrganizationContext(
     typeof org === "string" ? org : undefined,
   );
-  const stats = await getOrganizationStats(getDb(), active.id);
+  const stats = await getOrganizationStats(active.id);
   const canCreate = can(active.role, "raffle:edit_draft");
 
   const indicators = [

@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/modules/auth/session";
-import { AuthorizationError } from "@/modules/organizations/permissions";
+import { handleActionError, str, uuidField as id } from "@/lib/action-helpers";
 import { getDb } from "@/platform/db/client";
 import { ImageError, MAX_IMAGE_BYTES } from "@/modules/storage/image";
 import { removeImage, setImage } from "./images";
@@ -11,7 +11,6 @@ import * as svc from "./service";
 import { RaffleError } from "./service";
 import { databaseErrorMessage, pgErrorInfo } from "./db-errors";
 import {
-  UUID_RE,
   validatePrizeForm,
   validateRaffleForm,
   type PrizeFieldErrors,
@@ -24,25 +23,17 @@ export interface RaffleFormState {
   fieldErrors?: RaffleFieldErrors & PrizeFieldErrors;
 }
 
-const str = (fd: FormData, k: string) => {
-  const v = fd.get(k);
-  return typeof v === "string" ? v : "";
-};
-const id = (fd: FormData, k: string) => {
-  const v = str(fd, k);
-  return UUID_RE.test(v) ? v : null;
-};
-
 /** Traduce errores de dominio/permisos a mensajes seguros; lo inesperado se relanza. */
 function toState(e: unknown): RaffleFormState {
-  if (e instanceof RaffleError) return { error: e.message };
-  if (e instanceof AuthorizationError) return { error: "Tu rol no permite realizar esta acción." };
-  const dbMsg = databaseErrorMessage(e);
-  if (dbMsg) {
-    console.error("[raffles] error de base de datos", pgErrorInfo(e));
-    return { error: dbMsg };
-  }
-  throw e;
+  return handleActionError<RaffleFormState>(e, (err) => {
+    if (err instanceof RaffleError) return { error: err.message };
+    const dbMsg = databaseErrorMessage(err);
+    if (dbMsg) {
+      console.error("[raffles] error de base de datos", pgErrorInfo(err));
+      return { error: dbMsg };
+    }
+    return null;
+  });
 }
 
 const raffleRaw = (fd: FormData) => ({
@@ -176,6 +167,36 @@ export async function publishRaffleAction(_: RaffleFormState, fd: FormData): Pro
   }
   revalidatePath(`/panel/rifas/${raffleId}`);
   return { ok: "Rifa publicada. La ficha informativa ya es visible." };
+}
+
+/** Sin pedidos/reservas (ni siquiera demo); el permiso es `raffle:delete` (administrador o propietario). */
+export async function deleteRaffleAction(_: RaffleFormState, fd: FormData): Promise<RaffleFormState> {
+  const user = await requireUser();
+  const raffleId = id(fd, "raffleId");
+  if (!raffleId) return { error: "Rifa no válida." };
+  const orgId = id(fd, "organizationId");
+  let title: string;
+  try {
+    ({ title } = await svc.deleteRaffle(getDb(), user.id, raffleId));
+  } catch (e) {
+    return toState(e);
+  }
+  revalidatePath("/panel/rifas");
+  redirect(orgId ? `/panel/rifas?org=${orgId}&eliminada=${encodeURIComponent(title)}` : "/panel/rifas");
+}
+
+/** Deja de aceptar reservas, pero conserva pedidos y participantes para gestionar reembolsos. */
+export async function cancelRaffleAction(_: RaffleFormState, fd: FormData): Promise<RaffleFormState> {
+  const user = await requireUser();
+  const raffleId = id(fd, "raffleId");
+  if (!raffleId) return { error: "Rifa no válida." };
+  try {
+    await svc.cancelRaffle(getDb(), user.id, raffleId);
+  } catch (e) {
+    return toState(e);
+  }
+  revalidatePath(`/panel/rifas/${raffleId}`);
+  return { ok: "Rifa cancelada. Los pedidos y participantes se conservan para gestionar reembolsos." };
 }
 
 const IMAGE_ERRORS = new Set(["empty", "too_large", "type", "corrupt", "dimensions"]);

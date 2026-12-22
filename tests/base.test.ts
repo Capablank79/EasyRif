@@ -19,16 +19,20 @@ describe("isDatabaseConfigured", () => {
 });
 
 describe("registro de módulos", () => {
-  it("incluye los siete módulos requeridos", () => {
+  it("incluye todos los módulos reales de la aplicación", () => {
     expect(MODULES.map((m) => m.slug).sort()).toEqual(
       [
         "auth",
+        "campaigns",
         "drawings",
         "numbered-products",
         "orders",
         "organizations",
         "raffles",
+        "receipts",
+        "reservations",
         "schools",
+        "storage",
       ].sort(),
     );
   });

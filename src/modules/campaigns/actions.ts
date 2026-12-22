@@ -1,11 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { handleActionError, str, uuidField as uuid } from "@/lib/action-helpers";
+import { getAppTimeZone } from "@/lib/env";
+import { campaignScheduleForDate, parseFolioList } from "@/lib/raffle-primitives";
 import { requireUser } from "@/modules/auth/session";
 import { AuthorizationError } from "@/modules/organizations/permissions";
-import { campaignScheduleForDate, getAppTimeZone, parseFolioList } from "@/modules/raffles/campaign";
-import { UUID_RE } from "@/modules/raffles/validation";
 import { getDb } from "@/platform/db/client";
+import { MAX_SELLER_IMPORT_BYTES } from "./import-types";
 import { CampaignError, assignBooklets, createSeller, extendSalesClose, revokeSeller, unassignBooklets } from "./service";
 import { importSellerRows, parseSellerWorkbook, previewSellerImport } from "./seller-import";
 
@@ -14,16 +16,10 @@ export interface CampaignFormState {
   ok?: string;
 }
 
-const str = (fd: FormData, k: string) => {
-  const v = fd.get(k);
-  return typeof v === "string" ? v : "";
-};
-const uuid = (fd: FormData, k: string) => (UUID_RE.test(str(fd, k)) ? str(fd, k) : null);
-
 function toState(e: unknown): CampaignFormState {
-  if (e instanceof CampaignError) return { error: e.message };
-  if (e instanceof AuthorizationError) return { error: "Tu rol no permite realizar esta acción." };
-  throw e;
+  return handleActionError<CampaignFormState>(e, (err) =>
+    err instanceof CampaignError ? { error: err.message } : null,
+  );
 }
 
 async function run(fd: FormData, fn: (userId: string, raffleId: string) => Promise<string>): Promise<CampaignFormState> {
@@ -52,6 +48,12 @@ function importFormValues(fd: FormData) {
   const file = fd.get("file");
   if (!raffleId) throw new CampaignError("invalid", "Rifa no válida.");
   if (!(file instanceof File)) throw new CampaignError("invalid", "Selecciona un archivo .xlsx.");
+  if (file.size === 0 || file.size > MAX_SELLER_IMPORT_BYTES) {
+    throw new CampaignError(
+      "invalid",
+      `El archivo debe pesar entre 1 byte y ${MAX_SELLER_IMPORT_BYTES / 1024 / 1024} MB.`,
+    );
+  }
   return { raffleId, file };
 }
 

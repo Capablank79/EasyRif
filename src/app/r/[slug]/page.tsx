@@ -97,6 +97,7 @@ export default async function RifaPublicaPage({ params }: Props) {
           </div>
           <div className="relative aspect-video overflow-hidden rounded-2xl bg-navy-700">
             {r.imageKey ? (
+              /* unoptimized intencional: /api/imagenes/ hace streaming local ya procesado/sanitizado en la subida. */
               <Image
                 src={`/api/imagenes/${r.imageKey}`}
                 alt={`Imagen de la rifa ${r.title}`}
@@ -124,6 +125,7 @@ export default async function RifaPublicaPage({ params }: Props) {
                 <Card className="h-full overflow-hidden p-0">
                   <div className="relative aspect-video bg-sky-100">
                     {p.imageKey ? (
+                      /* unoptimized intencional: /api/imagenes/ hace streaming local ya procesado/sanitizado en la subida. */
                       <Image
                         src={`/api/imagenes/${p.imageKey}`}
                         alt={`Premio: ${p.title}`}

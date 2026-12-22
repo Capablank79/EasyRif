@@ -1,25 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
-import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type postgres from "postgres";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { decodeQr } from "../helpers/pdf";
+import { createMigratorSql, describePg, ensurePgProcessEnv } from "./harness";
 
 /* Talonarios foliados (BUILD-008) contra PostgreSQL real. Datos .invalid, limpiados al final. */
-let local: Record<string, string | undefined> = {};
-try {
-  local = parseEnv(
-    readFileSync(path.resolve(import.meta.dirname, "..", "..", ".env.local"), "utf8").replace(/^\uFEFF/, ""),
-  );
-} catch {
-  /* sin .env.local */
-}
-const APP = process.env.DATABASE_URL ?? local.DATABASE_URL;
-const MIGRATOR = process.env.DATABASE_URL_MIGRATOR ?? local.DATABASE_URL_MIGRATOR;
-const enabled = Boolean(APP && MIGRATOR);
-
-describe.skipIf(!enabled)("Talonarios foliados (PostgreSQL real)", () => {
+describePg("Talonarios foliados (PostgreSQL real)", () => {
   const tag = randomUUID().slice(0, 8);
   const SECRET = "test-secret-booklets-" + tag + "-0000000000";
   let mig: postgres.Sql;
@@ -40,14 +26,16 @@ describe.skipIf(!enabled)("Talonarios foliados (PostgreSQL real)", () => {
   const cfg = { ttlMinutes: 10, maxSelection: 200 };
   const parts = (numbers: string[]) =>
     Object.fromEntries(numbers.map((n, i) => [n, { name: `Participante ${i + 1}`, email: `p${i}-${tag}@example.invalid` }]));
-  const reserve = (numbers: string[]) =>
-    svc.reserveNumbers(db, { slug, numbers, requestKey: key(), buyer, participants: parts(numbers), consent: true }, cfg, SECRET);
+  const reserve = async (numbers: string[]) => {
+    const res = await svc.reserveNumbers(db, { slug, numbers, requestKey: key(), buyer, participants: parts(numbers), consent: true }, cfg, SECRET);
+    if (!res.token) throw new Error("expected token");
+    return { ...res, token: res.token };
+  };
   const base = { description: null, priceMinor: 1500, currency: "CLP" as const, drawDate: null };
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = APP;
-    process.env.BETTER_AUTH_SECRET = SECRET;
-    mig = postgres(MIGRATOR!, { max: 4, onnotice: () => {} });
+    ensurePgProcessEnv(SECRET);
+    mig = createMigratorSql(4);
     db = (await import("@/platform/db/client")).getDb();
     rsvc = await import("@/modules/raffles/service");
     svc = await import("@/modules/reservations/service");

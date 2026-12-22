@@ -27,6 +27,8 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/cierre de ventas solo puede extenderse/i, "Con la rifa publicada, el cierre de ventas solo puede extenderse."],
   [/cierre de ventas debe estar en el futuro/i, "El cierre de ventas debe estar en el futuro."],
   [/requiere cierre de ventas y fecha de sorteo/i, "Define las fechas de cierre de ventas y sorteo antes de publicar."],
+  [/la rifa requiere fecha de cierre de ventas y fecha de sorteo/i, "Define la fecha del sorteo antes de publicar; EasyRif calculará el cierre y la hora automáticamente."],
+  [/sorteo debe ser posterior al cierre/i, "La hora del sorteo debe ser posterior al cierre de ventas."],
   [/ventas de esta campana estan cerradas/i, "Las ventas de esta campaña están cerradas."],
   [/numeracion|numeros ya fueron generados/i, "Los números ya fueron generados: no se puede cambiar la numeración."],
 ];

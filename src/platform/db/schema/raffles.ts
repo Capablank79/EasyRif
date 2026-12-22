@@ -14,6 +14,7 @@ import {
 import { createdAt, updatedAt } from "./columns";
 import { numberStatus, numberingMode, raffleStatus, sellerStatus } from "./enums";
 import { organizations, users } from "./identity";
+import { orders } from "./orders";
 
 export const raffles = pgTable(
   "raffles",
@@ -199,6 +200,11 @@ export const raffleNumbers = pgTable(
       columns: [t.bookletId, t.raffleId],
       foreignColumns: [booklets.id, booklets.raffleId],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "raffle_numbers_reservation_fk",
+      columns: [t.reservationId],
+      foreignColumns: [orders.id],
+    }).onDelete("restrict"),
     unique("raffle_numbers_booklet_local_uq").on(t.bookletId, t.localNumber),
     index("raffle_numbers_booklet_status_idx").on(t.bookletId, t.status),
     check(
@@ -331,6 +337,16 @@ export const bookletAssignments = pgTable(
       columns: [t.sellerId, t.organizationId],
       foreignColumns: [sellers.id, sellers.organizationId],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "booklet_assignments_assigned_by_fk",
+      columns: [t.assignedBy],
+      foreignColumns: [users.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "booklet_assignments_ended_by_fk",
+      columns: [t.endedBy],
+      foreignColumns: [users.id],
+    }).onDelete("set null"),
     uniqueIndex("booklet_assignments_active_uq")
       .on(t.bookletId)
       .where(sql`${t.endedAt} is null`),

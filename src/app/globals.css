@@ -12,6 +12,21 @@
   --color-sky-200: #bae6fd;
   --color-muted: #475569;
   --color-line: #cfe3f3;
+  --color-success: #065f46;
+  --color-success-bg: #ecfdf5;
+  --color-success-line: #a7f3d0;
+  --color-success-ink: #064e3b;
+  --color-warning: #b45309;
+  --color-warning-bg: #fffbeb;
+  --color-warning-bg-strong: #fef3c7;
+  --color-warning-line: #fde68a;
+  --color-warning-ink: #78350f;
+  --color-warning-ink-strong: #451a03;
+  --color-demo: #5b21b6;
+  --color-demo-bg: #f5f3ff;
+  --color-demo-line: #ddd6fe;
+  --color-demo-ink: #4c1d95;
+  --color-demo-ink-strong: #2e1065;
   --font-sans: var(--font-geist-sans), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
